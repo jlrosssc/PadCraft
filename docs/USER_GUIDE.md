@@ -1,6 +1,6 @@
 # PadCraft user manual
 
-For version 0.1.4.
+For version 0.1.5.
 
 - [Install](#install)
 - [Updates](#updates)
@@ -41,10 +41,10 @@ Unpack `padcraft-<version>-linux-x86_64.tar.gz` and run `./padcraft`. To build a
 
 ## Updates
 
-From 0.1.4, PadCraft asks GitHub when it starts, and every six hours, whether there is a newer release. If there is, **Update to x.y.z** appears at the bottom left. Click it: PadCraft downloads the release, checks it against the release's checksums, saves your notes, installs and restarts.
+From 0.1.5, PadCraft asks GitHub when it starts, and every six hours, whether there is a newer release. If there is, **Update to x.y.z** appears at the bottom left. Click it: PadCraft downloads the release, checks it against the release's checksums, saves your notes, installs and restarts.
 
 - Turn the check off, or press **Check now**, under **Settings… → Updates**.
-- Versions before 0.1.4 cannot update themselves: install 0.1.4 once by hand.
+- Versions before 0.1.5 cannot update themselves: install 0.1.5 or later once by hand.
 - If an update fails, a **Download updates** link appears. The old version keeps working.
 - On a Mac, PadCraft must be in **Applications** or another folder you can write to.
 - The Flatpak has permission to run `flatpak install` outside its sandbox so that it can update itself.

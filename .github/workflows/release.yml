@@ -77,7 +77,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update && sudo apt-get install -y flatpak libwayland-dev libxkbcommon-dev
+          sudo apt-get update && sudo apt-get install -y flatpak librsvg2-common libwayland-dev libxkbcommon-dev
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
           cargo build --release --locked
