@@ -52,11 +52,12 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                         ui.label("Found:");
                         for (name, dir) in found {
                             if ui.button(&name).on_hover_text(dir.display().to_string()).clicked() {
-                                draft.library = dir.join("PadCraft");
+                                draft.library = crate::store::folder_inside(&dir);
                             }
                         }
                     });
                 }
+                ui.label(app.describe(&draft.library));
                 if draft.library != app.config.library {
                     ui.checkbox(copy_notes, "Copy my current notes there");
                 }

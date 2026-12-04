@@ -154,7 +154,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     let to = dir.join("attachments").join(&n.id);
                     std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
                     for f in files.flatten() {
-                        std::fs::copy(f.path(), to.join(f.file_name())).map_err(|e| e.to_string())?;
+                        std::fs::read(f.path())
+                            .and_then(|data| std::fs::write(to.join(f.file_name()), data))
+                            .map_err(|e| e.to_string())?;
                     }
                 }
                 count += 1;

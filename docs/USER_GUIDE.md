@@ -1,6 +1,8 @@
 # PadCraft user manual
 
-For version 0.1.2.
+For version 0.1.3.
+
+PadCraft does not update itself. To update, download the new version from the Releases page and replace the old one.
 
 - [Install](#install)
 - [Writing notes](#writing-notes)
@@ -88,6 +90,8 @@ Your computers see the same notes when they all use the same synced folder.
 4. Leave **Copy my current notes there** ticked, then **Apply**.
 
 **Use the provider's sync app, not a network connection.** The folder must be one that is kept on your computer. A cloud account added in the system's own settings and browsed in the file manager (for example GNOME *Online Accounts*), or a mapped network drive, goes over the network for every read and write: saving is slow and fails when the connection does. PadCraft shows **Slow notes folder** at the bottom left when this happens.
+
+Under the folder box, **Settings…** says how many notes it found there. Check that before pressing **Apply**. Folder names must match exactly, including capitals.
 
 **On each other computer**
 

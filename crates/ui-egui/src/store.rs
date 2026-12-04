@@ -116,12 +116,16 @@ impl Store {
 fn work(root: &Path, copy_from: Option<&Path>, queue: &Receiver<Job>, reply: &Reply, pending: &AtomicUsize, delay: &AtomicU64) {
     let pause = || std::thread::sleep(Duration::from_millis(delay.load(Ordering::SeqCst)));
     pause();
-    let opened = Library::open(root).and_then(|library| {
-        if let Some(old) = copy_from {
-            Library::open(old)?.copy_into(&library)?;
-        }
-        Ok(library)
-    });
+    let opened = Library::open(root);
+    // A copy that fails is reported, but the chosen folder still opens.
+    if let (Ok(library), Some(old)) = (&opened, copy_from)
+        && let Err(e) = Library::open(old).and_then(|old| old.copy_into(library))
+    {
+        reply.send(Event::Message(format!(
+            "Not all notes were copied: {e}. The originals are still in {}",
+            old.display()
+        )));
+    }
     let library = match opened {
         Ok(library) => library,
         Err(e) => {
@@ -197,3 +201,25 @@ pub fn is_network_folder(path: &Path) -> bool {
 
 pub const NETWORK_WARNING: &str = "This folder is reached over the network every time, so saving is slow and fails when the connection does. \
 Use your provider's sync app and choose the folder it keeps on this computer.";
+
+/// How many notes a folder holds, in words. Reads the folder without creating anything in it.
+pub fn describe_folder(path: &Path) -> String {
+    match std::fs::read_dir(path.join("notes")) {
+        Ok(entries) => {
+            let count = entries.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".md")).count();
+            format!("Notes found in this folder: {count}")
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "No PadCraft notes in this folder yet".into(),
+        Err(e) => format!("This folder cannot be read: {e}"),
+    }
+}
+
+/// The PadCraft folder inside a sync client's folder: an existing one whatever its capitals.
+pub fn folder_inside(cloud: &Path) -> PathBuf {
+    std::fs::read_dir(cloud)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("padcraft") && e.path().is_dir())
+        .map_or_else(|| cloud.join("PadCraft"), |e| e.path())
+}

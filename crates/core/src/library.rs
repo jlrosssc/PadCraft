@@ -459,26 +459,41 @@ impl Library {
             .collect()
     }
 
-    /// Copies notes, folders and attachments into another library, never overwriting.
+    /// Copies notes, folders and attachments into another library, never overwriting a file that
+    /// has something in it.
     pub fn copy_into(&self, other: &Library) -> Result<()> {
-        fn copy(from: &Path, to: &Path) -> Result<()> {
+        fn copy(from: &Path, to: &Path, dest: &Library) -> Result<()> {
             fs::create_dir_all(to)?;
             for e in fs::read_dir(from)? {
                 let e = e?;
                 let target = to.join(e.file_name());
                 if e.file_type()?.is_dir() {
-                    copy(&e.path(), &target)?;
-                } else if e.file_type()?.is_file() && !target.exists() {
-                    fs::copy(e.path(), target)?;
+                    copy(&e.path(), &target, dest)?;
+                } else if e.file_type()?.is_file() {
+                    copy_file(&e.path(), &target, dest)?;
                 }
             }
             Ok(())
         }
         for sub in ["notes", "folders", "attachments", "history"] {
-            copy(&self.root.join(sub), &other.root.join(sub))?;
+            copy(&self.root.join(sub), &other.root.join(sub), other)?;
         }
         Ok(())
     }
+}
+
+/// Copies by reading and writing: the system's own file copy has left empty files on network
+/// drives. An empty file already there counts as missing, so a failed copy can be repeated.
+fn copy_file(from: &Path, to: &Path, dest: &Library) -> Result<()> {
+    if fs::metadata(to).is_ok_and(|m| m.len() > 0) {
+        return Ok(());
+    }
+    let data = fs::read(from)?;
+    dest.write_atomic(to, &data)?;
+    if fs::metadata(to)?.len() != data.len() as u64 {
+        return Err(Error::Invalid(format!("{} did not arrive complete", to.display())));
+    }
+    Ok(())
 }
 
 pub fn is_image(name: &str) -> bool {

@@ -91,3 +91,15 @@ fn list_editing() {
     assert_eq!(markdown::continuation("3. milk").as_deref(), Some("4. "));
     assert_eq!(markdown::continuation("- [ ] ").as_deref(), Some(""));
 }
+
+#[test]
+fn copying_to_another_folder_repairs_blank_files_and_keeps_others() {
+    let (from, to) = (library(), library());
+    let a = from.create("first", None).unwrap();
+    let b = from.create("second", None).unwrap();
+    std::fs::write(to.root().join("notes").join(format!("{}.md", a.id)), "").unwrap();
+    to.put(&edit(&b, "newer here")).unwrap();
+    from.copy_into(&to).unwrap();
+    assert_eq!(to.read(&a.id).unwrap().body, "first");
+    assert_eq!(to.read(&b.id).unwrap().body, "newer here");
+}

@@ -7,6 +7,7 @@ mod store;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local};
@@ -118,6 +119,8 @@ pub struct PadCraft {
     problems: Vec<String>,
     thumbs: HashMap<(String, String), Thumb>,
     focus_editor: bool,
+    /// The folder last described in Settings, and the answer once it has come.
+    described: Option<(PathBuf, Arc<OnceLock<String>>)>,
     ctx: Context,
 }
 
@@ -145,8 +148,26 @@ impl PadCraft {
             problems: Vec::new(),
             thumbs: HashMap::new(),
             focus_editor: false,
+            described: None,
             ctx: ctx.clone(),
         }
+    }
+
+    /// What is in a folder, found out in the background.
+    fn describe(&mut self, path: &std::path::Path) -> String {
+        if self.described.as_ref().is_none_or(|(known, _)| known != path) {
+            let answer = Arc::new(OnceLock::new());
+            self.described = Some((path.to_path_buf(), answer.clone()));
+            let (path, ctx) = (path.to_path_buf(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let _ = answer.set(store::describe_folder(&path));
+                ctx.request_repaint();
+            });
+        }
+        self.described
+            .as_ref()
+            .and_then(|(_, a)| a.get().cloned())
+            .unwrap_or_else(|| "Looking in the folder…".into())
     }
 
     /// True while the folder is opening or something is still being written.
@@ -734,6 +755,7 @@ impl PadCraft {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.small(concat!("PadCraft ", env!("CARGO_PKG_VERSION")));
             if ui.button("Settings…").clicked() {
+                self.described = None;
                 self.dialog = Some(Dialog::Settings {
                     draft: self.config.clone(),
                     copy_notes: true,
@@ -1233,8 +1255,10 @@ fn attachments(ui: &mut Ui, store: &mut Store, id: &str, text: &str, thumbs: &mu
                     {
                         let (note, name) = (id.to_string(), name.to_string());
                         store.run(move |library, reply| {
-                            let copied = library.attachment(&note, &name).map(|from| std::fs::copy(from, to));
-                            if !matches!(copied, Some(Ok(_))) {
+                            let copied = library
+                                .attachment(&note, &name)
+                                .map(|from| std::fs::read(from).and_then(|data| std::fs::write(to, data)));
+                            if !matches!(copied, Some(Ok(()))) {
                                 reply.send(Event::Message(format!("{name} could not be copied")));
                             }
                         });
