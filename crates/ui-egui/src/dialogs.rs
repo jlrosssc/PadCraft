@@ -3,7 +3,7 @@
 use egui::{Context, Id, Modal};
 use padcraft_core::config::{Config, cloud_folders};
 
-use crate::PadCraft;
+use crate::{PadCraft, edit_menu};
 
 pub enum Dialog {
     Settings { draft: Config, copy_notes: bool },
@@ -32,7 +32,9 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 ui.label("To use your notes on several computers, pick a folder inside OneDrive, Nextcloud, Dropbox or another sync client, and choose the same folder on each computer.");
                 let mut path = draft.library.display().to_string();
                 ui.horizontal(|ui| {
-                    if ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0)).changed() {
+                    let field = ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0));
+                    edit_menu(&field);
+                    if field.changed() {
                         draft.library = path.clone().into();
                     }
                     if ui.button("Browse…").clicked()
@@ -66,7 +68,8 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.add(egui::DragValue::new(&mut draft.share_port).range(1024..=65535));
                 });
                 ui.label("Public address (optional)");
-                ui.add(egui::TextEdit::singleline(&mut draft.public_url).hint_text("https://my-computer.example.ts.net").desired_width(440.0));
+                let address = ui.add(egui::TextEdit::singleline(&mut draft.public_url).hint_text("https://my-computer.example.ts.net").desired_width(440.0));
+                edit_menu(&address);
                 ui.small("Without one, links use this computer's network address and work only on your network or VPN. The connection is plain HTTP; for the internet use an HTTPS front such as Tailscale Funnel.");
                 ui.separator();
                 ui.horizontal(|ui| {

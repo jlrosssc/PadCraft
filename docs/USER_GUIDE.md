@@ -54,6 +54,8 @@ Press **New note** (Ctrl+N, or ⌘N on a Mac) and type. The first line is the ti
 
 Formatting is stored as Markdown, so symbols such as `**` and `#` stay visible. Pictures appear below the text.
 
+Right-click in the text for Cut, Copy and Paste. Pasting takes text; add pictures with **Attach…**.
+
 Press Enter in a list to start the next item; press Enter on an empty item to end the list.
 
 ## Organising

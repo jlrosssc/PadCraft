@@ -786,6 +786,7 @@ impl PadCraft {
                 .hint_text("Search")
                 .desired_width(f32::INFINITY),
         );
+        edit_menu(&search);
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             search.request_focus();
         }
@@ -1086,6 +1087,7 @@ impl PadCraft {
                 .layouter(&mut layouter)
                 .show(ui);
             let response = &out.response.response;
+            edit_menu(response);
             if focus {
                 response.request_focus();
             }
@@ -1115,6 +1117,28 @@ impl PadCraft {
             open.changed = Some(Instant::now());
         }
     }
+}
+
+/// The right-click menu of a text field.
+pub(crate) fn edit_menu(field: &egui::Response) {
+    field.context_menu(|ui| {
+        let mut command = None;
+        if ui.button("Cut").clicked() {
+            command = Some(egui::ViewportCommand::RequestCut);
+        }
+        if ui.button("Copy").clicked() {
+            command = Some(egui::ViewportCommand::RequestCopy);
+        }
+        if ui.button("Paste").clicked() {
+            command = Some(egui::ViewportCommand::RequestPaste);
+        }
+        if let Some(command) = command {
+            // The text arrives at whatever has the focus, so give it back to the field first.
+            field.request_focus();
+            ui.ctx().send_viewport_cmd(command);
+            ui.close();
+        }
+    });
 }
 
 /// Gives a drop-down a name for screen readers.

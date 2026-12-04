@@ -148,3 +148,27 @@ fn a_change_from_another_computer_appears_by_itself() {
         h.run_steps(1);
     }
 }
+
+#[test]
+fn pasting_goes_into_the_note_and_right_click_offers_it() {
+    let lib = library();
+    let mut h = app(&lib);
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "kept ");
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput).click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Paste").click();
+    h.run_steps(1);
+    let asked = h
+        .output()
+        .viewport_output
+        .values()
+        .any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste));
+    h.run_steps(2);
+    // What the window system sends back for that request, and for Ctrl+V.
+    h.event(egui::Event::Paste("pasted".into()));
+    h.run_steps(3);
+    quit(&mut h);
+    assert!(asked, "the menu did not ask for the clipboard");
+    assert_eq!(lib.notes().unwrap().0[0].body, "kept pasted");
+}
