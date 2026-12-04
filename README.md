@@ -10,6 +10,8 @@ This is an independent project. It is not made or endorsed by ArtCraft or by any
 
 > **Status: first release (0.1).** Built and tried on Fedora Linux. The macOS and Windows builds come from CI and have not been tried by hand.
 
+**[User manual](docs/USER_GUIDE.md)**: installing, syncing and sharing.
+
 ## What it does
 
 - Many notes, in folders, with pinned notes, search, sorting by date or title, and `#tags`

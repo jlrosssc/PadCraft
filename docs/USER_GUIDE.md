@@ -1,0 +1,173 @@
+# PadCraft user manual
+
+For version 0.1.
+
+- [Install](#install)
+- [Writing notes](#writing-notes)
+- [Organising](#organising)
+- [Locking a note](#locking-a-note)
+- [Using several computers](#using-several-computers)
+- [Sharing a note with someone else](#sharing-a-note-with-someone-else)
+- [Backup and export](#backup-and-export)
+- [Problems](#problems)
+
+## Install
+
+Downloads are on the [Releases page](https://github.com/jlrosssc/PadCraft/releases).
+
+### Mac
+
+1. Download `padcraft-<version>-macos-universal.zip`. It runs on Apple silicon and Intel.
+2. Double-click the zip, then drag **PadCraft** into **Applications**.
+3. Open PadCraft. macOS blocks it because it is not signed with an Apple Developer ID. Close that message.
+4. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to PadCraft, and confirm.
+
+If **Open Anyway** is not offered, run this in Terminal and open the app again:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/PadCraft.app
+```
+
+Allow access if macOS asks about your Documents or cloud folders.
+
+### Windows
+
+Unzip `padcraft-<version>-windows-x64.zip` and run `padcraft.exe`. If Windows warns you, choose **More info → Run anyway**.
+
+### Linux
+
+Unpack `padcraft-<version>-linux-x86_64.tar.gz` and run `./padcraft`. To build and install a Flatpak instead, see the [README](../README.md#install).
+
+## Writing notes
+
+Press **New note** (Ctrl+N, or ⌘N on a Mac) and type. The first line is the title. Notes save by themselves.
+
+| To do this | Use |
+|---|---|
+| Title or heading, bulleted or numbered list | **Style** menu |
+| Bold, italic, underline | **B**, **I**, **U** (Ctrl/⌘ + B, I, U) |
+| Strikethrough | **S** |
+| Tick-box list | **Checklist** (Ctrl/⌘+Shift+L); click a box to tick it |
+| Table | **Table** |
+| Add a picture or file | **Attach…**, or drop it on the window (25 MB limit) |
+| Tag a note | type `#word` anywhere in it |
+
+Formatting is stored as Markdown, so symbols such as `**` and `#` stay visible. Pictures appear below the text.
+
+Press Enter in a list to start the next item; press Enter on an empty item to end the list.
+
+## Organising
+
+- **Folders:** press **+** next to *Folders*. Right-click a folder to rename or delete it.
+- **Move a note:** use the folder menu above the note (it shows *No folder* at first).
+- **Pin:** keeps a note at the top.
+- **Search:** Ctrl/⌘+F. A note must contain every word you type.
+- **Sort:** by *Edited*, *Created* or *Title*.
+- **Delete:** the note goes to **Recently Deleted** for 30 days. Open it there to **Recover** it or delete it for good.
+
+## Locking a note
+
+Press **Lock…** and enter a password twice. **A forgotten password cannot be recovered.**
+
+- The text is encrypted; the title stays readable.
+- **Lock now** closes an unlocked note again. **Remove lock** turns locking off.
+- A locked note cannot be shared, and locking turns off its existing links.
+- Notes with attachments cannot be locked.
+
+## Using several computers
+
+Your computers see the same notes when they all use the same synced folder.
+
+**On the first computer**
+
+1. Install your provider's sync app (OneDrive, Dropbox, Nextcloud and so on) and sign in.
+2. In PadCraft, open **Settings…**
+3. Under *Where notes are kept*, click your provider's button, or **Browse…** to a `PadCraft` folder inside it.
+4. Leave **Copy my current notes there** ticked, then **Apply**.
+
+**On each other computer**
+
+1. Sign in to the same account and wait for the `PadCraft` folder to arrive.
+2. In **Settings…**, choose that same folder and **Apply**.
+
+Tell your sync app to keep the folder on the device ("always keep on this device" or "available offline").
+
+If two computers change the same note, changes to different lines are combined. If the same lines changed, you get both versions, one marked *conflicted copy* or *sync copy*. Compare them and delete the one you don't want.
+
+## Sharing a note with someone else
+
+The other person needs only a web browser, not an account.
+
+**How it works:** your computer serves the note. The link works only while that computer is on, awake, and running PadCraft with sharing on.
+
+### 1. Turn sharing on
+
+Open **Settings…**, tick **Answer share links while PadCraft is open**, and **Apply**. The default port is 8787. If your computer asks whether to allow incoming connections, allow it.
+
+### 2. Choose who can reach it
+
+**Someone on your own network (or VPN):** leave *Public address* empty. Nothing else to set up.
+
+**Someone anywhere on the internet:** use [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), which gives your computer an `https://` address.
+
+1. Install Tailscale on the computer that will serve the links, and sign in.
+2. In a terminal, run:
+   - Linux: `sudo tailscale funnel --bg 8787`
+   - Mac: `/Applications/Tailscale.app/Contents/MacOS/Tailscale funnel --bg 8787`
+   - Windows: `tailscale funnel --bg 8787`
+3. The first time, Tailscale may give you a web page where you allow Funnel. Do that and run the command again.
+4. Copy the `https://….ts.net` address it prints.
+5. In PadCraft **Settings…**, paste it into **Public address**, then **Apply**.
+
+To stop internet access: the same command with `funnel reset` in place of `funnel --bg 8787`.
+
+Do not forward port 8787 on your router: without Funnel or another HTTPS front, the connection is not encrypted.
+
+### 3. Make a link
+
+1. Open the note and press **Share…**
+2. Choose **Can read** or **Can read and write**.
+3. Optionally type who it is for, and a number of days before it expires (0 means never).
+4. Press **Create link and copy it**, and send the link.
+
+Test it first: open the link on a phone with Wi-Fi off (for internet sharing).
+
+### What the other person sees
+
+A web page with the note. With read and write, they click **Edit**, change the text and press **Save**. If you both changed the same lines, they are asked before replacing yours, and their text is set aside for you as a conflicted copy.
+
+### Stop sharing
+
+Open the note, press **Share…**, and press **Turn off** next to the link. Deleting the note also stops its links.
+
+**Anyone who has a link has its access.** Send it only to the person it is for, and set an expiry when you can.
+
+### Sharing while your laptop is off
+
+On a computer that stays on and syncs the same folder, run:
+
+```sh
+padcraft-cli --library "/path/to/synced/PadCraft" serve
+```
+
+Set up Funnel on that computer, and put **its** address in *Public address* on the computer where you create links. The command does not restart by itself after a reboot.
+
+## Backup and export
+
+- **Export…** saves the open note as a Markdown file.
+- `padcraft-cli export <folder>` saves every unlocked note.
+- `padcraft-cli import <file>…` turns text or Markdown files into notes.
+- Your notes are ordinary files in the notes folder, so backing up that folder backs up everything.
+
+Where `padcraft-cli` is: on a Mac, `/Applications/PadCraft.app/Contents/MacOS/padcraft-cli`; in a Flatpak, `flatpak run --command=padcraft-cli io.github.jlrosssc.padcraft`; otherwise next to the app.
+
+## Problems
+
+| Problem | Check |
+|---|---|
+| A link does not open | Is the serving computer awake, with PadCraft open and sharing on? Does the status at the bottom left say *Sharing on*? |
+| Works at home, not elsewhere | Set up Funnel and fill in *Public address*, then copy the link again |
+| "Not available" page | The link expired or was turned off, or the note was deleted or locked |
+| "Sharing could not start" | Another program uses the port. Change it in Settings, and use the new number with Funnel |
+| Notes missing on another computer | Same folder chosen on both? Has the sync app finished? |
+| An attachment says "not here yet" | Wait for sync, or mark the folder to be kept on the device |
