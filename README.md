@@ -25,7 +25,7 @@ Not there yet: drawing, document scanning, a rendered (marker-free) view, a grid
 
 ## Install
 
-Downloads are on the [Releases page](https://github.com/jlrosssc/PadCraft/releases). They are not code-signed, so macOS and Windows will warn before the first run. On macOS: right-click the app and choose Open.
+Downloads are on the [Releases page](https://github.com/jlrosssc/PadCraft/releases). They are not code-signed, so macOS and Windows will warn before the first run. On macOS: try to open the app once, then choose **Open Anyway** in System Settings → Privacy & Security.
 
 From source on Linux with Flatpak only (no system compiler needed once Rust is installed with rustup):
 
