@@ -3,6 +3,7 @@
 mod dialogs;
 mod editor;
 mod store;
+mod updates;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -119,6 +120,7 @@ pub struct PadCraft {
     problems: Vec<String>,
     thumbs: HashMap<(String, String), Thumb>,
     focus_editor: bool,
+    updates: updates::Updates,
     /// The folder last described in Settings, and the answer once it has come.
     described: Option<(PathBuf, Arc<OnceLock<String>>)>,
     ctx: Context,
@@ -148,6 +150,7 @@ impl PadCraft {
             problems: Vec::new(),
             thumbs: HashMap::new(),
             focus_editor: false,
+            updates: updates::Updates::default(),
             described: None,
             ctx: ctx.clone(),
         }
@@ -754,6 +757,7 @@ impl PadCraft {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.small(concat!("PadCraft ", env!("CARGO_PKG_VERSION")));
+            self.update_button(ui);
             if ui.button("Settings…").clicked() {
                 self.described = None;
                 self.dialog = Some(Dialog::Settings {
@@ -1332,6 +1336,7 @@ fn apply_theme(ctx: &Context, theme: &str) {
 impl eframe::App for PadCraft {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.update_tick(ctx);
         self.autosave(self.quitting);
         if self.unsaved() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1382,6 +1387,9 @@ impl eframe::App for PadCraft {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.finish(Duration::from_secs(60));
+        // Start the new version only once everything is written.
+        if self.finish(Duration::from_secs(60)) {
+            self.updates.restart_if_installed();
+        }
     }
 }

@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+padcraft-update = { workspace = true }
 padcraft-core = { workspace = true }
 padcraft-share = { workspace = true }
 egui = { workspace = true }

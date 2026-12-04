@@ -19,6 +19,8 @@ pub struct Config {
     pub theme: String,
     /// "modified", "created" or "title".
     pub sort: String,
+    /// Ask GitHub now and then whether there is a newer version.
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -31,6 +33,7 @@ impl Default for Config {
             public_url: String::new(),
             theme: "system".into(),
             sort: "modified".into(),
+            check_updates: true,
         }
     }
 }

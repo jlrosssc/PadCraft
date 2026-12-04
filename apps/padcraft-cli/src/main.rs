@@ -25,6 +25,7 @@ USAGE:
   import <file>…                text or Markdown files as new notes
   mcp --automation-read-root DIR --automation-write-root DIR
                                 MCP server on stdio
+  update [--check]              install the newest release (--check: only say if there is one)
   --version | --help
 
 The library defaults to the folder chosen in the app, or --library / PADCRAFT_LIBRARY.
@@ -52,6 +53,20 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let command = args.remove(0);
     if command == "--version" {
         println!("padcraft-cli {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if command == "update" {
+        let current = env!("CARGO_PKG_VERSION");
+        let Some(release) = padcraft_update::check(current)? else {
+            println!("PadCraft {current} is up to date");
+            return Ok(());
+        };
+        if args.iter().any(|a| a == "--check") {
+            println!("PadCraft {} is available (you have {current})", release.version);
+        } else {
+            padcraft_update::install(&release, &padcraft_core::config::config_dir().join("update"))?;
+            println!("Updated to PadCraft {}. Restart the app to use it.", release.version);
+        }
         return Ok(());
     }
     let e = |e: padcraft_core::Error| e.to_string();

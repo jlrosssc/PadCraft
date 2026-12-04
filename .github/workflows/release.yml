@@ -69,8 +69,26 @@ jobs:
           shopt -s nullglob
           gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip --clobber
 
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y flatpak libwayland-dev libxkbcommon-dev
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+          cargo build --release --locked
+          packaging/linux/flatpak-install.sh --bundle-only
+          f=padcraft-${GITHUB_REF_NAME#v}-linux-x86_64.flatpak
+          cp target/flatpak/padcraft.flatpak "$f"
+          gh release create "$GITHUB_REF_NAME" --title "PadCraft $GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "$f" --clobber
+
   checksums:
-    needs: build
+    needs: [build, flatpak]
     runs-on: ubuntu-latest
     steps:
       - env:

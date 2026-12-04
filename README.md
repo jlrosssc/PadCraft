@@ -21,6 +21,7 @@ This is an independent project. It is not made or endorsed by ArtCraft or by any
 - Recently Deleted, kept for 30 days
 - **Sync** through any folder a sync client mirrors
 - **Share one note with an outsider**, read-only or read and write, by link
+- Updates itself from GitHub releases with one click
 - A command line and an MCP server for scripts and AI agents
 
 Not there yet: drawing, document scanning, a rendered (marker-free) view, a grid of thumbnails, real bold type, phone apps, and import from other notes apps beyond text and Markdown files.
@@ -87,6 +88,7 @@ With the Flatpak: `flatpak run --command=padcraft-cli io.github.jlrosssc.padcraf
 | `crates/core` | The library on disk, merging, locking, share records, settings |
 | `crates/share` | The web server for share links |
 | `crates/mcp` | MCP server |
+| `crates/update` | Checking for and installing new releases |
 | `crates/ui-egui` | The window |
 | `apps/` | `padcraft` and `padcraft-cli` |
 

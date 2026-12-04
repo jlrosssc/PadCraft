@@ -79,6 +79,15 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                         ui.selectable_value(&mut draft.theme, value.to_string(), name);
                     }
                 });
+                ui.separator();
+                ui.strong("Updates");
+                ui.checkbox(&mut draft.check_updates, "Check GitHub for new versions");
+                if ui.button("Check now").clicked() {
+                    app.check_for_updates(true);
+                }
+                if let Some(answer) = app.update_status() {
+                    ui.label(answer);
+                }
                 let (ok, cancel) = buttons(ui, "Apply");
                 if ok {
                     keep = !app.apply_settings(draft.clone(), *copy_notes, ui.ctx());
