@@ -149,26 +149,57 @@ fn a_change_from_another_computer_appears_by_itself() {
     }
 }
 
+/// A real mouse click: move, press and release in separate frames.
+fn mouse(h: &mut Harness<'static, Option<PadCraft>>, at: egui::Pos2, button: egui::PointerButton) -> Vec<egui::ViewportCommand> {
+    let mut commands = Vec::new();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(1);
+        commands.extend(h.output().viewport_output.values().flat_map(|v| v.commands.clone()));
+    }
+    commands
+}
+
+/// Right-clicks the note and picks `item`; returns what the window system was asked for.
+fn menu(h: &mut Harness<'static, Option<PadCraft>>, item: &str) -> Vec<egui::ViewportCommand> {
+    let editor = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+    mouse(h, editor.left_top() + egui::vec2(120.0, 60.0), egui::PointerButton::Secondary);
+    h.run_steps(3);
+    let at = h.get_by_label(item).rect().center();
+    mouse(h, at, egui::PointerButton::Primary)
+}
+
 #[test]
-fn pasting_goes_into_the_note_and_right_click_offers_it() {
+fn the_right_click_menu_pastes_copies_and_cuts() {
     let lib = library();
     let mut h = app(&lib);
     press(&mut h, Modifiers::COMMAND, Key::N);
     type_text(&mut h, "kept ");
-    h.get_by_role(egui::accesskit::Role::MultilineTextInput).click_secondary();
-    h.run_steps(3);
-    h.get_by_label("Paste").click();
-    h.run_steps(1);
-    let asked = h
-        .output()
-        .viewport_output
-        .values()
-        .any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste));
-    h.run_steps(2);
-    // What the window system sends back for that request, and for Ctrl+V.
+
+    assert!(menu(&mut h, "Paste").contains(&egui::ViewportCommand::RequestPaste));
+    // The window system answers on the very next frame.
     h.event(egui::Event::Paste("pasted".into()));
     h.run_steps(3);
+
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert!(menu(&mut h, "Copy").contains(&egui::ViewportCommand::RequestCopy));
+    h.event(egui::Event::Copy);
+    h.run_steps(1);
+    let copied = format!("{:?}", h.output().platform_output.commands);
+    assert!(copied.contains("kept pasted"), "copied: {copied}");
+
+    h.run_steps(3);
+    assert!(menu(&mut h, "Cut").contains(&egui::ViewportCommand::RequestCut));
+    h.event(egui::Event::Cut);
+    h.run_steps(3);
     quit(&mut h);
-    assert!(asked, "the menu did not ask for the clipboard");
-    assert_eq!(lib.notes().unwrap().0[0].body, "kept pasted");
+    let bodies: Vec<String> = lib.notes().unwrap().0.into_iter().map(|n| n.body).collect();
+    assert!(bodies.iter().all(String::is_empty), "{bodies:?}");
 }

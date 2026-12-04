@@ -1,6 +1,6 @@
 # PadCraft user manual
 
-For version 0.1.1.
+For version 0.1.2.
 
 - [Install](#install)
 - [Writing notes](#writing-notes)

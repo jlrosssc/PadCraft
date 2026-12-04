@@ -1985,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "image",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "padcraft-core",
  "padcraft-mcp",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "base64",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "padcraft-core",
  "serde_json",
@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft-share"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "padcraft-core",
  "pulldown-cmark",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "padcraft-ui-egui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "eframe",

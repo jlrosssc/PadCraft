@@ -1122,12 +1122,16 @@ impl PadCraft {
 
 /// The right-click menu of a text field.
 pub(crate) fn edit_menu(field: &egui::Response) {
+    keep_selection(field);
+    let selected = egui::TextEdit::load_state(&field.ctx, field.id)
+        .and_then(|s| s.cursor.char_range())
+        .is_some_and(|r| !r.is_empty());
     field.context_menu(|ui| {
         let mut command = None;
-        if ui.button("Cut").clicked() {
+        if ui.add_enabled(selected, egui::Button::new("Cut")).clicked() {
             command = Some(egui::ViewportCommand::RequestCut);
         }
-        if ui.button("Copy").clicked() {
+        if ui.add_enabled(selected, egui::Button::new("Copy")).clicked() {
             command = Some(egui::ViewportCommand::RequestCopy);
         }
         if ui.button("Paste").clicked() {
@@ -1137,9 +1141,30 @@ pub(crate) fn edit_menu(field: &egui::Response) {
             // The text arrives at whatever has the focus, so give it back to the field first.
             field.request_focus();
             ui.ctx().send_viewport_cmd(command);
+            // The answer is delivered with the next frame, so make sure there is one.
+            ui.ctx().request_repaint();
             ui.close();
         }
     });
+}
+
+/// Clicks move a text field's cursor, on the way to the menu and on it, which would drop the
+/// selection that Cut and Copy are meant for. This holds it from the right-click until the menu goes.
+fn keep_selection(field: &egui::Response) {
+    let ctx = &field.ctx;
+    let key = field.id.with("selection");
+    let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) else { return };
+    let current = state.cursor.char_range();
+    let right = field.contains_pointer() && ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released());
+    if !right && !field.context_menu_opened() {
+        ctx.data_mut(|d| d.insert_temp(key, current));
+    } else if let Some(Some(before)) = ctx.data(|d| d.get_temp::<Option<egui::text::CCursorRange>>(key))
+        && !before.is_empty()
+        && current != Some(before)
+    {
+        state.cursor.set_char_range(Some(before));
+        state.store(ctx, field.id);
+    }
 }
 
 /// Gives a drop-down a name for screen readers.
