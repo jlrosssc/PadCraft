@@ -169,6 +169,7 @@ Where `padcraft-cli` is: on a Mac, `/Applications/PadCraft.app/Contents/MacOS/pa
 
 | Problem | Check |
 |---|---|
+| Which version am I running? | It is shown at the bottom left. After an update, close PadCraft and open it again |
 | A link does not open | Is the serving computer awake, with PadCraft open and sharing on? Does the status at the bottom left say *Sharing on*? |
 | Works at home, not elsewhere | Set up Funnel and fill in *Public address*, then copy the link again |
 | *Slow notes folder*, or *Not saved yet* | Choose a folder kept on this computer by your provider's sync app. Unsaved text is retried every few seconds; leave PadCraft open until *Saving…* goes away |

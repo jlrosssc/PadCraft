@@ -732,6 +732,7 @@ impl PadCraft {
             self.view = view;
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.small(concat!("PadCraft ", env!("CARGO_PKG_VERSION")));
             if ui.button("Settings…").clicked() {
                 self.dialog = Some(Dialog::Settings {
                     draft: self.config.clone(),
