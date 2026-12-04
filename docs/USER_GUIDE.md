@@ -1,6 +1,6 @@
 # PadCraft user manual
 
-For version 0.1.
+For version 0.1.1.
 
 - [Install](#install)
 - [Writing notes](#writing-notes)
@@ -85,6 +85,8 @@ Your computers see the same notes when they all use the same synced folder.
 3. Under *Where notes are kept*, click your provider's button, or **Browse…** to a `PadCraft` folder inside it.
 4. Leave **Copy my current notes there** ticked, then **Apply**.
 
+**Use the provider's sync app, not a network connection.** The folder must be one that is kept on your computer. A cloud account added in the system's own settings and browsed in the file manager (for example GNOME *Online Accounts*), or a mapped network drive, goes over the network for every read and write: saving is slow and fails when the connection does. PadCraft shows **Slow notes folder** at the bottom left when this happens.
+
 **On each other computer**
 
 1. Sign in to the same account and wait for the `PadCraft` folder to arrive.
@@ -167,6 +169,7 @@ Where `padcraft-cli` is: on a Mac, `/Applications/PadCraft.app/Contents/MacOS/pa
 |---|---|
 | A link does not open | Is the serving computer awake, with PadCraft open and sharing on? Does the status at the bottom left say *Sharing on*? |
 | Works at home, not elsewhere | Set up Funnel and fill in *Public address*, then copy the link again |
+| *Slow notes folder*, or *Not saved yet* | Choose a folder kept on this computer by your provider's sync app. Unsaved text is retried every few seconds; leave PadCraft open until *Saving…* goes away |
 | "Not available" page | The link expired or was turned off, or the note was deleted or locked |
 | "Sharing could not start" | Another program uses the port. Change it in Settings, and use the new number with Funnel |
 | Notes missing on another computer | Same folder chosen on both? Has the sync app finished? |

@@ -2,9 +2,11 @@
 
 mod dialogs;
 mod editor;
+mod store;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local};
@@ -14,9 +16,11 @@ use padcraft_core::markdown::{self, LineStyle};
 use padcraft_core::{Folder, Library, Note, SaveOutcome, lock};
 
 use dialogs::Dialog;
+use padcraft_core::share::Share;
+use store::{Event, Picture, Store};
 
 const AUTOSAVE: Duration = Duration::from_millis(700);
-const POLL: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq)]
 enum View {
@@ -32,7 +36,12 @@ struct Open {
     text: String,
     /// Set while a locked note is unlocked.
     password: Option<String>,
+    /// Edited since the last save was sent.
     changed: Option<Instant>,
+    /// The version being written right now.
+    sending: Option<Note>,
+    /// Do not try again before this, after a failed save.
+    retry: Option<Instant>,
     /// Made in this session; discarded if left empty.
     fresh: bool,
 }
@@ -45,6 +54,8 @@ impl Open {
             text,
             password: None,
             changed: None,
+            sending: None,
+            retry: None,
             fresh,
         }
     }
@@ -52,72 +63,111 @@ impl Open {
     fn needs_password(&self) -> bool {
         self.base.is_locked() && self.password.is_none()
     }
+
+    fn unsaved(&self) -> bool {
+        self.changed.is_some() || self.sending.is_some()
+    }
+
+    /// Shows `note` as it is now on disk. Only for a document with nothing unsaved.
+    fn follow(&mut self, note: Note) {
+        match (&self.password, &note.meta.lock) {
+            (Some(password), Some(info)) => match lock::decrypt(password, info, &note.body) {
+                Ok(text) => self.text = text,
+                Err(_) => {
+                    self.password = None;
+                    self.text.clear();
+                }
+            },
+            (_, None) => {
+                self.password = None;
+                self.text.clone_from(&note.body);
+            }
+            (None, Some(_)) => self.text.clear(),
+        }
+        self.base = note;
+    }
+}
+
+enum Thumb {
+    Loading,
+    Ready(egui::TextureHandle),
+    File,
+    Missing,
 }
 
 pub struct PadCraft {
     config: Config,
+    store: Store,
+    /// For the share server, once the folder has opened.
     library: Option<Library>,
+    loaded: bool,
+    slow: bool,
     notes: Vec<Note>,
     folders: Vec<Folder>,
+    shares: Vec<Share>,
     view: View,
     search: String,
     open: Option<Open>,
+    /// Notes left while still being saved.
+    closing: Vec<Open>,
+    quitting: bool,
     unlock: String,
     dialog: Option<Dialog>,
     server: Option<padcraft_share::Server>,
     status: String,
     problems: Vec<String>,
-    fingerprint: u64,
-    polled: Instant,
-    thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    thumbs: HashMap<(String, String), Thumb>,
     focus_editor: bool,
+    ctx: Context,
 }
 
 impl PadCraft {
     pub fn new(ctx: &Context, config: Config) -> PadCraft {
         apply_theme(ctx, &config.theme);
-        let mut app = PadCraft {
+        PadCraft {
+            store: Store::open(ctx, config.library.clone(), None),
             config,
             library: None,
+            loaded: false,
+            slow: false,
             notes: Vec::new(),
             folders: Vec::new(),
+            shares: Vec::new(),
             view: View::All,
             search: String::new(),
             open: None,
+            closing: Vec::new(),
+            quitting: false,
             unlock: String::new(),
             dialog: None,
             server: None,
             status: String::new(),
             problems: Vec::new(),
-            fingerprint: 0,
-            polled: Instant::now(),
             thumbs: HashMap::new(),
             focus_editor: false,
-        };
-        match Library::open(&app.config.library) {
-            Ok(library) => {
-                if let Err(e) = library.purge_expired() {
-                    app.status = e.to_string();
-                }
-                app.library = Some(library);
-            }
-            Err(e) => app.status = format!("Cannot open {}: {e}", app.config.library.display()),
+            ctx: ctx.clone(),
         }
-        app.reload();
-        app.restart_server();
-        if let Some(first) = app.visible().first().cloned() {
-            app.select(&first);
-        }
-        app
     }
 
-    fn report<T>(&mut self, result: padcraft_core::Result<T>) -> Option<T> {
-        result.map_err(|e| self.status = e.to_string()).ok()
+    /// True while the folder is opening or something is still being written.
+    pub fn busy(&self) -> bool {
+        self.store.busy() || self.unsaved()
+    }
+
+    /// Makes every disk operation this much slower. For tests.
+    #[doc(hidden)]
+    pub fn set_disk_delay(&self, delay: Duration) {
+        self.store.delay_ms.store(u64::try_from(delay.as_millis()).unwrap_or(0), Ordering::SeqCst);
+    }
+
+    fn unsaved(&self) -> bool {
+        self.open.iter().chain(&self.closing).any(Open::unsaved)
     }
 
     fn save_config(&mut self) {
-        let result = self.config.save();
-        self.report(result);
+        if let Err(e) = self.config.save() {
+            self.status = e.to_string();
+        }
     }
 
     fn restart_server(&mut self) {
@@ -132,41 +182,28 @@ impl PadCraft {
         }
     }
 
-    fn reload(&mut self) {
-        let Some(library) = self.library.clone() else { return };
-        self.fingerprint = library.fingerprint();
-        self.folders = library.folders();
-        if let Some((notes, problems)) = self.report(library.notes()) {
-            self.notes = notes;
-            self.problems = problems;
-        }
-        // Follow a change made elsewhere to the note on screen.
-        let Some(open) = &mut self.open else { return };
-        match self.notes.iter().find(|n| n.id == open.base.id) {
-            Some(disk) if *disk != open.base => {
-                if open.changed.is_some() {
-                    self.flush();
-                } else if let Some(password) = open.password.clone()
-                    && let Some(info) = &disk.meta.lock
-                    && let Ok(text) = lock::decrypt(&password, info, &disk.body)
-                {
-                    open.base = disk.clone();
-                    open.text = text;
-                } else {
-                    *open = Open::new(disk.clone(), false);
-                }
+    /// Runs a library operation in the background, reporting only if it fails.
+    fn job(&mut self, what: &'static str, job: impl FnOnce(&Library) -> padcraft_core::Result<()> + Send + 'static) {
+        self.store.run(move |library, reply| {
+            if let Err(e) = job(library) {
+                reply.send(Event::Message(format!("{what}: {e}")));
             }
-            None if open.changed.is_none() => self.open = None,
-            _ => {}
-        }
+        });
     }
 
-    /// Writes the open note if it has unsaved changes. False if it could not be written.
-    fn flush(&mut self) -> bool {
-        let Some(library) = self.library.clone() else { return true };
-        let Some(open) = &mut self.open else { return true };
-        if open.changed.is_none() {
-            return true;
+    /// Puts a note into the list without waiting for the disk.
+    fn remember(&mut self, note: Note) {
+        match self.notes.iter_mut().find(|n| n.id == note.id) {
+            Some(old) => *old = note,
+            None => self.notes.insert(0, note),
+        }
+        self.notes.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)));
+    }
+
+    /// Sends a document's unsaved text to be written, unless a write is already on its way.
+    fn send_save(&mut self, open: &mut Open) {
+        if open.changed.is_none() || open.sending.is_some() {
+            return;
         }
         let mut new = open.base.clone();
         if let Some(password) = &open.password {
@@ -177,75 +214,241 @@ impl PadCraft {
                 }
                 Err(e) => {
                     self.status = e.to_string();
-                    return false;
+                    return;
                 }
             }
         } else {
             new.body = open.text.clone();
         }
-        match library.save(&open.base, &new) {
+        if new.body != open.base.body {
+            new.meta.modified = padcraft_core::now_ms();
+        }
+        open.changed = None;
+        open.sending = Some(new.clone());
+        self.remember(new.clone());
+        let base = open.base.clone();
+        self.store.run(move |library, reply| {
+            let result = library.save(&base, &new).map_err(|e| e.to_string());
+            reply.send(Event::Saved {
+                sent: Box::new(new),
+                result: Box::new(result),
+            });
+        });
+    }
+
+    fn saved(&mut self, open: &mut Open, sent: &Note, result: Result<SaveOutcome, String>) {
+        open.sending = None;
+        match result {
             Ok(outcome) => {
-                open.changed = None;
+                open.retry = None;
+                let merged = !matches!(outcome, SaveOutcome::Saved(_));
                 match &outcome {
                     SaveOutcome::Saved(_) => {}
                     SaveOutcome::Merged(_) => self.status = "Combined with changes from another computer".into(),
-                    SaveOutcome::Conflict { .. } => {
+                    SaveOutcome::Conflict { copy, .. } => {
+                        self.remember(copy.clone());
                         self.status = "This note was also changed elsewhere. Your version is saved as a conflicted copy.".into();
                     }
                 }
-                let saved = outcome.note().clone();
-                if !matches!(outcome, SaveOutcome::Saved(_)) {
-                    match (&open.password, &saved.meta.lock) {
-                        (Some(p), Some(info)) => match lock::decrypt(p, info, &saved.body) {
-                            Ok(text) => open.text = text,
-                            Err(_) => open.password = None,
-                        },
-                        (_, None) => open.text = saved.body.clone(),
-                        (None, Some(_)) => {}
-                    }
+                let disk = outcome.note().clone();
+                self.remember(disk.clone());
+                if open.changed.is_some() {
+                    // Typing went on: the editor's text grew from what was sent.
+                    open.base = Note {
+                        id: disk.id,
+                        meta: disk.meta,
+                        body: sent.body.clone(),
+                    };
+                } else if merged {
+                    open.follow(disk);
+                } else {
+                    open.base = disk;
                 }
-                open.base = saved;
-                self.reload();
-                true
             }
             Err(e) => {
-                self.status = format!("Not saved: {e}");
-                false
+                open.changed.get_or_insert_with(Instant::now);
+                open.retry = Some(Instant::now() + RETRY);
+                self.status = format!("Not saved yet, trying again: {e}");
+                self.quitting = false;
             }
         }
     }
 
-    /// Saves and closes the open note, dropping one that was created and left empty.
-    fn close(&mut self) -> bool {
-        if !self.flush() {
-            return false;
+    /// Starts the writes that are due; `now` skips the pause that gathers up typing.
+    fn autosave(&mut self, now: bool) {
+        let due = |o: &Open| o.retry.is_none_or(|t| Instant::now() >= t) && o.changed.is_some_and(|t| now || t.elapsed() >= AUTOSAVE);
+        if let Some(mut open) = self.open.take() {
+            if due(&open) {
+                self.send_save(&mut open);
+            }
+            self.open = Some(open);
         }
-        if let Some(open) = self.open.take()
-            && open.fresh
-            && !open.base.is_locked()
-            && open.text.trim().is_empty()
-            && let Some(library) = self.library.clone()
-        {
-            let result = library.purge(&open.base.id);
-            self.report(result);
-            self.reload();
+        let mut closing = std::mem::take(&mut self.closing);
+        for open in &mut closing {
+            // Nothing more will be typed here, so there is nothing to wait for.
+            if open.retry.is_none_or(|t| Instant::now() >= t) {
+                self.send_save(open);
+            }
         }
-        true
+        closing.retain(Open::unsaved);
+        self.closing = closing;
+    }
+
+    /// Takes in whatever the background work has finished.
+    fn receive(&mut self) {
+        while let Ok(event) = self.store.events.try_recv() {
+            match event {
+                Event::Opened(library) => {
+                    self.library = Some(library);
+                    self.restart_server();
+                }
+                Event::Snapshot {
+                    after,
+                    notes,
+                    folders,
+                    shares,
+                    problems,
+                    slow,
+                } => {
+                    self.slow = slow;
+                    self.problems = problems;
+                    // Read before the latest changes were written: it would undo them on screen.
+                    if after >= self.store.sent {
+                        self.snapshot(notes, folders, shares);
+                    }
+                }
+                Event::Saved { sent, result } => {
+                    let result = *result;
+                    if let Some(mut open) = self.open.take() {
+                        if open.base.id == sent.id && open.sending.is_some() {
+                            self.saved(&mut open, &sent, result);
+                            self.open = Some(open);
+                            continue;
+                        }
+                        self.open = Some(open);
+                    }
+                    if let Some(i) = self.closing.iter().position(|o| o.base.id == sent.id && o.sending.is_some()) {
+                        let mut open = self.closing.remove(i);
+                        self.saved(&mut open, &sent, result);
+                        if open.unsaved() {
+                            self.closing.push(open);
+                        }
+                    }
+                }
+                Event::Updated(note) => {
+                    self.remember(note.clone());
+                    if let Some(open) = &mut self.open
+                        && open.base.id == note.id
+                        && !open.unsaved()
+                    {
+                        open.follow(note);
+                    }
+                }
+                Event::Attached { note, link } => {
+                    if let Some(open) = self.open.iter_mut().chain(&mut self.closing).find(|o| o.base.id == note) {
+                        if !open.text.is_empty() && !open.text.ends_with('\n') {
+                            open.text.push('\n');
+                        }
+                        open.text.push_str(&link);
+                        open.text.push('\n');
+                        open.changed = Some(Instant::now());
+                    }
+                }
+                Event::Shared(token) => {
+                    self.ctx.copy_text(format!("{}/s/{token}", self.config.share_base()));
+                    self.status = "Link copied".into();
+                }
+                Event::Picture { note, name, picture } => {
+                    let thumb = match picture {
+                        Picture::Image(image) => Thumb::Ready(self.ctx.load_texture(format!("{note}/{name}"), image, egui::TextureOptions::LINEAR)),
+                        Picture::File => Thumb::File,
+                        Picture::Missing => Thumb::Missing,
+                    };
+                    self.thumbs.insert((note, name), thumb);
+                }
+                Event::Message(message) => self.status = message,
+            }
+        }
+    }
+
+    fn snapshot(&mut self, notes: Vec<Note>, folders: Vec<Folder>, shares: Vec<Share>) {
+        let first = !self.loaded;
+        self.loaded = true;
+        self.folders = folders;
+        self.shares = shares;
+        // Keep showing what has been typed but not yet written.
+        let mine: Vec<Note> = self
+            .open
+            .iter()
+            .chain(&self.closing)
+            .filter(|o| o.unsaved())
+            .filter_map(|o| self.notes.iter().find(|n| n.id == o.base.id).cloned())
+            .collect();
+        self.notes = notes;
+        for note in mine {
+            self.remember(note);
+        }
+        // Pictures that had not synced may be here now.
+        self.thumbs.retain(|_, t| !matches!(t, Thumb::Missing));
+        // Follow a change made elsewhere to the note on screen. Unsaved text is merged when written.
+        if let Some(open) = &mut self.open {
+            match self.notes.iter().find(|n| n.id == open.base.id) {
+                Some(disk) if !open.unsaved() && *disk != open.base => open.follow(disk.clone()),
+                None if !open.unsaved() => self.open = None,
+                _ => {}
+            }
+        } else if first && let Some(id) = self.visible().first().cloned() {
+            self.select(&id);
+        }
+    }
+
+    /// Writes everything and waits for it. False if something could not be written in time.
+    fn finish(&mut self, limit: Duration) -> bool {
+        self.close();
+        let until = Instant::now() + limit;
+        loop {
+            let working = self.store.busy();
+            self.receive();
+            self.autosave(true);
+            if !working && !self.busy() {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Leaves the open note, dropping one that was created and left empty.
+    fn close(&mut self) {
+        let Some(mut open) = self.open.take() else { return };
+        if open.fresh && !open.base.is_locked() && open.text.trim().is_empty() {
+            let id = open.base.id.clone();
+            self.notes.retain(|n| n.id != id);
+            self.job("Not removed", move |l| l.purge(&id));
+            return;
+        }
+        self.send_save(&mut open);
+        if open.unsaved() {
+            self.closing.push(open);
+        }
     }
 
     fn select(&mut self, id: &str) {
-        if self.open.as_ref().is_some_and(|o| o.base.id == id) || !self.close() {
+        if self.open.as_ref().is_some_and(|o| o.base.id == id) {
             return;
         }
+        self.close();
         self.unlock.clear();
-        self.open = self.notes.iter().find(|n| n.id == id).map(|n| Open::new(n.clone(), false));
+        self.open = match self.closing.iter().position(|o| o.base.id == id) {
+            Some(i) => Some(self.closing.remove(i)),
+            None => self.notes.iter().find(|n| n.id == id).map(|n| Open::new(n.clone(), false)),
+        };
     }
 
     fn new_note(&mut self) {
-        if !self.close() {
-            return;
-        }
-        let Some(library) = self.library.clone() else { return };
+        self.close();
         let folder = match &self.view {
             View::Folder(f) => Some(f.clone()),
             View::Trash | View::Tag(_) => {
@@ -254,116 +457,161 @@ impl PadCraft {
             }
             View::All => None,
         };
-        let created = library.create("", folder.as_deref());
-        if let Some(note) = self.report(created) {
-            self.search.clear();
-            self.open = Some(Open::new(note, true));
-            self.focus_editor = true;
-            self.reload();
-        }
+        let id = match padcraft_core::random_hex(8) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status = e.to_string();
+                return;
+            }
+        };
+        let now = padcraft_core::now_ms();
+        let meta = padcraft_core::Meta {
+            folder,
+            created: now,
+            modified: now,
+            ..Default::default()
+        };
+        let note = Note { id, meta, body: String::new() };
+        self.search.clear();
+        self.remember(note.clone());
+        self.open = Some(Open::new(note.clone(), true));
+        self.focus_editor = true;
+        self.job("Not created", move |l| l.put(&note));
     }
 
-    fn change_open(&mut self, change: impl FnOnce(&mut Note)) {
-        if !self.flush() {
-            return;
+    /// A pin, move or delete: shown at once, written behind.
+    fn change_open(&mut self, change: impl Fn(&mut Note) + Send + 'static) {
+        let Some(mut open) = self.open.take() else { return };
+        self.send_save(&mut open);
+        change(&mut open.base);
+        let mut shown = open.base.clone();
+        if !shown.is_locked() {
+            shown.body.clone_from(&open.text);
         }
-        let (Some(library), Some(open)) = (self.library.clone(), &mut self.open) else {
-            return;
-        };
-        let updated = library.update(&open.base.id, change);
-        match updated {
-            Ok(note) => open.base = note,
-            Err(e) => self.status = e.to_string(),
-        }
-        self.reload();
+        self.remember(shown);
+        let id = open.base.id.clone();
+        self.open = Some(open);
+        self.store.run(move |library, reply| match library.update(&id, change) {
+            Ok(note) => reply.send(Event::Updated(note)),
+            Err(e) => reply.send(Event::Message(format!("Not changed: {e}"))),
+        });
     }
 
     fn lock_open_note(&mut self, password: &str) {
-        if !self.flush() {
+        let Some(open) = &self.open else { return };
+        if open.unsaved() {
+            self.autosave(true);
+            self.status = "Still saving. Press Lock again in a moment.".into();
             return;
         }
-        let Some(open) = &self.open else { return };
         if open.text.contains(&format!("attachments/{}/", open.base.id)) {
             self.status = "Notes with attachments cannot be locked: the files would not be encrypted.".into();
             return;
         }
-        match lock::encrypt(password, &markdown::title(&open.text), &open.text) {
-            Ok((info, body)) => {
-                let id = open.base.id.clone();
-                self.change_open(|n| {
-                    n.meta.lock = Some(info);
-                    n.body = body;
-                });
-                // Earlier plain versions must not outlive the lock.
-                if let Some(library) = &self.library {
-                    let _ = std::fs::remove_dir_all(library.root().join("history").join(&id));
-                    for share in library.shares().into_iter().filter(|s| s.note == id) {
-                        let _ = library.revoke_share(&share.token);
-                    }
-                }
-                if let Some(open) = &mut self.open {
-                    open.text.clear();
-                    open.password = None;
-                }
-                self.status = "Locked".into();
+        let (info, body) = match lock::encrypt(password, &markdown::title(&open.text), &open.text) {
+            Ok(sealed) => sealed,
+            Err(e) => {
+                self.status = e.to_string();
+                return;
             }
-            Err(e) => self.status = e.to_string(),
+        };
+        let id = open.base.id.clone();
+        self.change_open(move |n| {
+            n.meta.lock = Some(info.clone());
+            n.body.clone_from(&body);
+        });
+        if let Some(open) = &mut self.open {
+            open.text.clear();
+            open.password = None;
         }
+        self.shares.retain(|s| s.note != id);
+        // Earlier plain versions and links must not outlive the lock.
+        self.job("Locking did not finish", move |l| {
+            if !l.read(&id)?.is_locked() {
+                return Ok(());
+            }
+            let _ = std::fs::remove_dir_all(l.root().join("history").join(&id));
+            for share in l.shares().into_iter().filter(|s| s.note == id) {
+                l.revoke_share(&share.token)?;
+            }
+            Ok(())
+        });
+        self.status = "Locked".into();
     }
 
     fn remove_lock(&mut self) {
-        if !self.flush() {
+        let Some(open) = &mut self.open else { return };
+        if open.unsaved() {
+            self.autosave(true);
+            self.status = "Still saving. Press Remove lock again in a moment.".into();
             return;
         }
-        let Some(open) = &mut self.open else { return };
         if open.password.take().is_none() {
             return;
         }
         let text = open.text.clone();
-        self.change_open(|n| {
+        self.change_open(move |n| {
             n.meta.lock = None;
-            n.body = text;
+            n.body.clone_from(&text);
         });
     }
 
     fn save_folder(&mut self, id: Option<&str>, name: &str) {
-        let Some(library) = self.library.clone() else { return };
-        match id {
-            Some(id) => {
-                let result = library.rename_folder(id, name);
-                self.report(result);
+        let name = name.trim().to_string();
+        let new = id.is_none();
+        let id = match id.map_or_else(|| padcraft_core::random_hex(8), |id| Ok(id.to_string())) {
+            Ok(id) => id,
+            Err(e) => {
+                self.status = e.to_string();
+                return;
             }
-            None => {
-                let result = library.create_folder(name);
-                if let Some(folder) = self.report(result) {
-                    self.view = View::Folder(folder.id);
-                }
-            }
+        };
+        let folder = Folder { id, name };
+        if new {
+            self.view = View::Folder(folder.id.clone());
+            self.folders.push(folder.clone());
+        } else if let Some(old) = self.folders.iter_mut().find(|f| f.id == folder.id) {
+            old.name.clone_from(&folder.name);
         }
-        self.reload();
+        self.job("Folder not saved", move |l| l.put_folder(&folder));
     }
 
     fn delete_folder(&mut self, id: &str) {
-        if !self.close() {
-            return;
-        }
-        if let Some(library) = self.library.clone() {
-            let result = library.delete_folder(id);
-            self.report(result);
-        }
+        self.close();
         self.view = View::All;
-        self.reload();
+        self.folders.retain(|f| f.id != id);
+        for note in self.notes.iter_mut().filter(|n| n.meta.folder.as_deref() == Some(id)) {
+            note.meta.folder = None;
+            note.meta.trashed.get_or_insert_with(padcraft_core::now_ms);
+        }
+        let id = id.to_string();
+        self.job("Folder not deleted", move |l| l.delete_folder(&id));
     }
 
     fn purge(&mut self, ids: &[String]) {
-        self.open = None;
-        if let Some(library) = self.library.clone() {
-            for id in ids {
-                let result = library.purge(id);
-                self.report(result);
-            }
+        if self.open.as_ref().is_some_and(|o| ids.contains(&o.base.id)) {
+            self.open = None;
         }
-        self.reload();
+        self.closing.retain(|o| !ids.contains(&o.base.id));
+        self.notes.retain(|n| !ids.contains(&n.id));
+        let ids = ids.to_vec();
+        self.job("Not deleted", move |l| ids.iter().try_for_each(|id| l.purge(id)));
+    }
+
+    fn create_share(&mut self, note: &str, write: bool, label: &str, days: Option<u32>) {
+        self.autosave(true);
+        self.status = "Making the link…".into();
+        let (note, label) = (note.to_string(), label.to_string());
+        self.store.run(move |library, reply| match library.create_share(&note, write, &label, days) {
+            Ok(share) => reply.send(Event::Shared(share.token)),
+            Err(e) => reply.send(Event::Message(e.to_string())),
+        });
+    }
+
+    fn revoke_share(&mut self, token: &str) {
+        self.shares.retain(|s| s.token != token);
+        let token = token.to_string();
+        self.job("The link was not turned off", move |l| l.revoke_share(&token));
     }
 
     /// Returns false if the new settings could not be used.
@@ -373,17 +621,21 @@ impl PadCraft {
                 self.status = "The folder must be a full path".into();
                 return false;
             }
-            if !self.close() {
+            self.close();
+            if self.busy() {
+                self.autosave(true);
+                self.status = "Still saving to the current folder. Press Apply again in a moment.".into();
                 return false;
             }
-            let opened = Library::open(&new.library).and_then(|library| {
-                if copy_notes && let Some(old) = &self.library {
-                    old.copy_into(&library)?;
-                }
-                Ok(library)
-            });
-            let Some(library) = self.report(opened) else { return false };
-            self.library = Some(library);
+            let from = copy_notes.then(|| self.config.library.clone());
+            self.store = Store::open(ctx, new.library.clone(), from);
+            self.library = None;
+            self.server = None;
+            self.loaded = false;
+            self.slow = false;
+            self.notes.clear();
+            self.folders.clear();
+            self.shares.clear();
             self.view = View::All;
             self.thumbs.clear();
         }
@@ -391,7 +643,6 @@ impl PadCraft {
         self.save_config();
         apply_theme(ctx, &self.config.theme);
         self.restart_server();
-        self.reload();
         true
     }
 
@@ -476,9 +727,8 @@ impl PadCraft {
         if ui.selectable_label(self.view == View::Trash, "Recently Deleted").clicked() {
             view = Some(View::Trash);
         }
-        if let Some(view) = view
-            && self.close()
-        {
+        if let Some(view) = view {
+            self.close();
             self.view = view;
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -490,6 +740,15 @@ impl PadCraft {
             }
             if let Some(server) = &self.server {
                 ui.small(format!("Sharing on, port {}", server.addr.port()));
+            }
+            if self.unsaved() {
+                ui.small("Saving…");
+            } else if !self.loaded {
+                ui.small("Opening the notes folder…");
+            }
+            if self.slow || store::is_network_folder(&self.config.library) {
+                ui.colored_label(ui.visuals().warn_fg_color, "Slow notes folder (?)")
+                    .on_hover_text(store::NETWORK_WARNING);
             }
             if !self.problems.is_empty() {
                 ui.small(format!("{} file(s) unreadable", self.problems.len()))
@@ -638,7 +897,7 @@ impl PadCraft {
                 }
                 if ui.button("Delete").clicked() {
                     self.change_open(|n| n.meta.trashed = Some(padcraft_core::now_ms()));
-                    self.open = None;
+                    self.close();
                 }
             });
             return;
@@ -685,7 +944,7 @@ impl PadCraft {
             }
             ui.separator();
             if ui.selectable_label(pinned, "Pin").clicked() {
-                self.change_open(|n| n.meta.pinned = !pinned);
+                self.change_open(move |n| n.meta.pinned = !pinned);
             }
             let mut target = folder.clone();
             let name = |f: &Option<String>| {
@@ -702,15 +961,19 @@ impl PadCraft {
             });
             named(&moving.response, "Folder");
             if target != folder {
-                self.change_open(|n| n.meta.folder = target);
+                self.change_open(move |n| n.meta.folder.clone_from(&target));
             }
             if locked {
                 if ui.button("Lock now").clicked()
-                    && self.flush()
-                    && let Some(open) = &mut self.open
+                    && let Some(open) = &self.open
                 {
-                    open.password = None;
-                    open.text.clear();
+                    if open.unsaved() {
+                        self.autosave(true);
+                        self.status = "Still saving. Press Lock now again in a moment.".into();
+                    } else if let Some(open) = &mut self.open {
+                        open.password = None;
+                        open.text.clear();
+                    }
                 }
                 if ui.button("Remove lock").clicked() {
                     self.remove_lock();
@@ -722,7 +985,8 @@ impl PadCraft {
                         again: String::new(),
                     });
                 }
-                if ui.button("Share…").clicked() && self.flush() {
+                if ui.button("Share…").clicked() {
+                    self.autosave(true);
                     self.status.clear();
                     self.dialog = Some(Dialog::Share {
                         note: id.clone(),
@@ -748,7 +1012,7 @@ impl PadCraft {
                     n.meta.trashed = Some(padcraft_core::now_ms());
                     n.meta.pinned = false;
                 });
-                self.open = None;
+                self.close();
             }
         });
         ui.separator();
@@ -768,7 +1032,6 @@ impl PadCraft {
             attach.extend(ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
         }
 
-        let library = self.library.clone();
         let Some(open) = &mut self.open else { return };
         let mut changed = false;
 
@@ -789,20 +1052,12 @@ impl PadCraft {
             let (s, e) = markdown::toggle_wrap(&mut open.text, from, to, a, b);
             select = Some((editor::chars_to(&open.text, s), editor::chars_to(&open.text, e)));
         }
-        if let (false, Some(library)) = (attach.is_empty(), &library) {
-            for path in attach {
-                match library.attach(&id, &path) {
-                    Ok(link) => {
-                        if !open.text.is_empty() && !open.text.ends_with('\n') {
-                            open.text.push('\n');
-                        }
-                        open.text.push_str(&link);
-                        open.text.push('\n');
-                        changed = true;
-                    }
-                    Err(e) => self.status = e.to_string(),
-                }
-            }
+        for path in attach {
+            let note = id.clone();
+            self.store.run(move |library, reply| match library.attach(&note, &path) {
+                Ok(link) => reply.send(Event::Attached { note, link }),
+                Err(e) => reply.send(Event::Message(e.to_string())),
+            });
         }
         if let Some((a, b)) = select {
             changed = true;
@@ -812,6 +1067,7 @@ impl PadCraft {
         }
 
         let thumbs = &mut self.thumbs;
+        let store = &mut self.store;
         let focus = std::mem::take(&mut self.focus_editor);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let dark = ui.visuals().dark_mode;
@@ -853,9 +1109,7 @@ impl PadCraft {
                     changed |= markdown::toggle_check(&mut open.text, line);
                 }
             }
-            if let Some(library) = &library {
-                attachments(ui, library, &id, &open.text, thumbs);
-            }
+            attachments(ui, store, &id, &open.text, thumbs);
         });
         if changed {
             open.changed = Some(Instant::now());
@@ -890,45 +1144,65 @@ fn row(ui: &mut Ui, selected: bool, title: &str, second: &str) -> egui::Response
 }
 
 /// Pictures and files the note refers to, under the text.
-fn attachments(ui: &mut Ui, library: &Library, id: &str, text: &str, thumbs: &mut HashMap<PathBuf, Option<egui::TextureHandle>>) {
+fn attachments(ui: &mut Ui, store: &mut Store, id: &str, text: &str, thumbs: &mut HashMap<(String, String), Thumb>) {
     let prefix = format!("(attachments/{id}/");
     for name in text.split(&prefix).skip(1).filter_map(|s| s.split(')').next()) {
-        let Some(path) = library.attachment(id, name) else {
-            ui.small(format!("{name}: not here yet (still syncing?)"));
-            continue;
-        };
-        if padcraft_core::library::is_image(name) {
-            let texture = thumbs.entry(path.clone()).or_insert_with(|| load_image(ui.ctx(), &path));
-            if let Some(texture) = texture {
+        let key = (id.to_string(), name.to_string());
+        let thumb = thumbs.entry(key).or_insert_with(|| {
+            let (note, name) = (id.to_string(), name.to_string());
+            store.run(move |library, reply| {
+                let picture = match library.attachment(&note, &name) {
+                    None => Picture::Missing,
+                    Some(path) if padcraft_core::library::is_image(&name) => load_image(&path).map_or(Picture::File, Picture::Image),
+                    Some(_) => Picture::File,
+                };
+                reply.send(Event::Picture { note, name, picture });
+            });
+            Thumb::Loading
+        });
+        match thumb {
+            Thumb::Loading => {
+                ui.small(format!("{name}: loading…"));
+            }
+            Thumb::Missing => {
+                ui.small(format!("{name}: not here yet (still syncing?)"));
+            }
+            Thumb::Ready(texture) => {
                 ui.add(
                     egui::Image::new(&*texture)
                         .max_width(ui.available_width().min(520.0))
                         .max_height(420.0)
                         .alt_text(name),
                 );
-                continue;
+            }
+            Thumb::File => {
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    if ui.button("Save a copy…").clicked()
+                        && let Some(to) = rfd::FileDialog::new().set_file_name(name).save_file()
+                    {
+                        let (note, name) = (id.to_string(), name.to_string());
+                        store.run(move |library, reply| {
+                            let copied = library.attachment(&note, &name).map(|from| std::fs::copy(from, to));
+                            if !matches!(copied, Some(Ok(_))) {
+                                reply.send(Event::Message(format!("{name} could not be copied")));
+                            }
+                        });
+                    }
+                });
             }
         }
-        ui.horizontal(|ui| {
-            ui.label(name);
-            if ui.button("Save a copy…").clicked()
-                && let Some(to) = rfd::FileDialog::new().set_file_name(name).save_file()
-            {
-                let _ = std::fs::copy(&path, to);
-            }
-        });
     }
 }
 
-fn load_image(ctx: &Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+fn load_image(path: &std::path::Path) -> Option<egui::ColorImage> {
     let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let picture = reader.decode().ok()?.thumbnail(1200, 1200).to_rgba8();
     let size = [picture.width() as usize, picture.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw());
-    Some(ctx.load_texture(path.display().to_string(), color, egui::TextureOptions::LINEAR))
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw()))
 }
 
 fn local(ms: i64) -> DateTime<Local> {
@@ -983,22 +1257,24 @@ fn apply_theme(ctx: &Context, theme: &str) {
 
 impl eframe::App for PadCraft {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if self.open.as_ref().and_then(|o| o.changed).is_some_and(|t| t.elapsed() >= AUTOSAVE) {
-            self.flush();
+        self.receive();
+        self.autosave(self.quitting);
+        if self.unsaved() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.polled.elapsed() >= POLL {
-            self.polled = Instant::now();
-            if self.library.as_ref().is_some_and(|l| l.fingerprint() != self.fingerprint) {
-                self.reload();
-            }
-        }
-        ctx.request_repaint_after(if self.open.as_ref().is_some_and(|o| o.changed.is_some()) {
-            AUTOSAVE
-        } else {
-            POLL
-        });
-        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
+        // Closing waits for the writes, with the window still alive to say so.
+        if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quitting = true;
+            self.status = "Saving before closing…".into();
+            self.close();
+        }
+        if self.quitting && !self.busy() {
+            self.quitting = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.quitting {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -1032,6 +1308,6 @@ impl eframe::App for PadCraft {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.close();
+        self.finish(Duration::from_secs(60));
     }
 }

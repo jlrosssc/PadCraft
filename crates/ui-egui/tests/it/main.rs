@@ -1,6 +1,8 @@
 //! Drives the real window headlessly: keys in, files out.
 #![allow(clippy::unwrap_used)]
 
+use std::time::{Duration, Instant};
+
 use eframe::App;
 use egui::{Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -15,12 +17,25 @@ fn app(lib: &Library) -> Harness<'static, Option<PadCraft>> {
     let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(
         move |ui, app: &mut Option<PadCraft>| {
             let app = app.get_or_insert_with(|| PadCraft::new(ui.ctx(), config.clone()));
+            app.logic(ui.ctx(), &mut eframe::Frame::_new_kittest());
             app.ui(ui, &mut eframe::Frame::_new_kittest());
         },
         None,
     );
-    harness.run_steps(3);
+    harness.run_steps(1);
+    settle(&mut harness);
     harness
+}
+
+/// Lets the background work finish and the window take it in.
+fn settle(h: &mut Harness<'static, Option<PadCraft>>) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while h.state().as_ref().unwrap().busy() {
+        assert!(Instant::now() < until, "still busy");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
 }
 
 fn library() -> Library {
@@ -81,4 +96,55 @@ fn typing_survives_a_change_from_another_computer() {
     quit(&mut h);
     let body = lib.read(&id).unwrap().body;
     assert!(body.contains("theirs") && body.contains("last mine"), "{body}");
+}
+
+#[test]
+fn a_slow_disk_does_not_freeze_the_window_or_lose_typing() {
+    let lib = library();
+    let mut h = app(&lib);
+    h.state().as_ref().unwrap().set_disk_delay(Duration::from_millis(800));
+    let started = Instant::now();
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "one");
+    // Leaving the note sends a save that will take a while; keep working meanwhile.
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "two");
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "three");
+    assert!(started.elapsed() < Duration::from_millis(800), "the window waited for the disk");
+    quit(&mut h);
+    let mut bodies: Vec<String> = lib.notes().unwrap().0.into_iter().map(|n| n.body).collect();
+    bodies.sort();
+    assert_eq!(bodies, ["one", "three", "two"]);
+}
+
+#[test]
+fn typing_during_a_save_makes_no_conflict() {
+    let lib = library();
+    let mut h = app(&lib);
+    h.state().as_ref().unwrap().set_disk_delay(Duration::from_millis(500));
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "start");
+    // Past the autosave pause, so a save is on its way while more is typed.
+    std::thread::sleep(Duration::from_millis(900));
+    h.run_steps(2);
+    type_text(&mut h, " and more");
+    quit(&mut h);
+    let notes = lib.notes().unwrap().0;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].body, "start and more");
+}
+
+#[test]
+fn a_change_from_another_computer_appears_by_itself() {
+    let lib = library();
+    let id = lib.create("old words", None).unwrap().id;
+    let mut h = app(&lib);
+    lib.update(&id, |n| n.body = "new words from elsewhere".into()).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.query_all_by_value("new words from elsewhere").next().is_none() {
+        assert!(Instant::now() < until, "never appeared");
+        std::thread::sleep(Duration::from_millis(100));
+        h.run_steps(1);
+    }
 }

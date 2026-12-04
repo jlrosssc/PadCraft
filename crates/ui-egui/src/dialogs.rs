@@ -41,6 +41,9 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                         draft.library = dir;
                     }
                 });
+                if crate::store::is_network_folder(&draft.library) {
+                    ui.colored_label(ui.visuals().warn_fg_color, crate::store::NETWORK_WARNING);
+                }
                 let found = cloud_folders();
                 if !found.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -104,20 +107,11 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.label(if *days == 0 { "days (never)" } else { "days" });
                 });
                 if ui.button("Create link and copy it").clicked() {
-                    app.flush();
-                    if let Some(library) = &app.library {
-                        match library.create_share(note, *write, label.trim(), (*days > 0).then_some(*days)) {
-                            Ok(share) => {
-                                ui.ctx().copy_text(format!("{}/s/{}", app.config.share_base(), share.token));
-                                app.status = "Link copied".into();
-                                label.clear();
-                            }
-                            Err(e) => app.status = e.to_string(),
-                        }
-                    }
+                    app.create_share(note, *write, label.trim(), (*days > 0).then_some(*days));
+                    label.clear();
                 }
                 ui.separator();
-                let shares: Vec<_> = app.library.as_ref().map(|l| l.shares()).unwrap_or_default().into_iter().filter(|s| s.note == *note).collect();
+                let shares: Vec<_> = app.shares.iter().filter(|s| s.note == *note).cloned().collect();
                 if shares.is_empty() {
                     ui.label("No links for this note yet.");
                 }
@@ -130,11 +124,8 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                                 ui.ctx().copy_text(format!("{}/s/{}", app.config.share_base(), share.token));
                                 app.status = "Link copied".into();
                             }
-                            if ui.button("Turn off").clicked()
-                                && let Some(library) = &app.library
-                                && let Err(e) = library.revoke_share(&share.token)
-                            {
-                                app.status = e.to_string();
+                            if ui.button("Turn off").clicked() {
+                                app.revoke_share(&share.token);
                             }
                         });
                     }

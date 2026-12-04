@@ -23,6 +23,9 @@ pub const TRASH_DAYS: i64 = 30;
 pub const MAX_ATTACHMENT: u64 = 25 * 1024 * 1024;
 const HISTORY_KEPT: usize = 20;
 
+/// Notes already read, with the size and time of the file each came from.
+pub type NoteCache = std::collections::HashMap<String, ((u64, Option<SystemTime>), Note)>;
+
 #[derive(Debug)]
 pub enum SaveOutcome {
     /// Written as given.
@@ -112,6 +115,11 @@ impl Library {
         Ok(note)
     }
 
+    /// Writes a note as it is, without merging: for a note that is new.
+    pub fn put(&self, note: &Note) -> Result<()> {
+        self.write(note)
+    }
+
     fn write(&self, note: &Note) -> Result<()> {
         self.write_atomic(&self.note_path(&note.id)?, note.encode()?.as_bytes())
     }
@@ -130,6 +138,35 @@ impl Library {
                 Err(e) => problems.push(format!("{name}: {e}")),
             }
         }
+        notes.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)));
+        Ok((notes, problems))
+    }
+
+    /// Like [`Library::notes`], but reads only the files whose size or time changed since the
+    /// last call with the same cache. On a slow folder, reading is what costs.
+    pub fn notes_cached(&self, cache: &mut NoteCache) -> Result<(Vec<Note>, Vec<String>)> {
+        let mut notes = Vec::new();
+        let mut problems = Vec::new();
+        let mut seen = NoteCache::new();
+        for entry in fs::read_dir(self.root.join("notes"))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".md").filter(|id| safe_name(id)) else {
+                continue;
+            };
+            let stamp = entry.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+            let known = cache.remove(id).filter(|(old, _)| Some(*old) == stamp);
+            match known.map_or_else(|| self.read(id), |(_, note)| Ok(note)) {
+                Ok(note) => {
+                    if let Some(stamp) = stamp {
+                        seen.insert(id.to_string(), (stamp, note.clone()));
+                    }
+                    notes.push(note);
+                }
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        *cache = seen;
         notes.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)));
         Ok((notes, problems))
     }
@@ -302,7 +339,7 @@ impl Library {
         out
     }
 
-    fn write_folder(&self, folder: &Folder) -> Result<()> {
+    pub fn put_folder(&self, folder: &Folder) -> Result<()> {
         if !safe_name(&folder.id) {
             return Err(Error::NotFound);
         }
@@ -319,7 +356,7 @@ impl Library {
             id: random_hex(8)?,
             name: name.into(),
         };
-        self.write_folder(&folder)?;
+        self.put_folder(&folder)?;
         Ok(folder)
     }
 
@@ -330,7 +367,7 @@ impl Library {
         if !self.folders().iter().any(|f| f.id == id) {
             return Err(Error::NotFound);
         }
-        self.write_folder(&Folder {
+        self.put_folder(&Folder {
             id: id.into(),
             name: name.trim().into(),
         })
