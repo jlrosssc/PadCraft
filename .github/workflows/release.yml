@@ -1,0 +1,83 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: macos-latest, name: macos-universal }
+          - { os: windows-latest, name: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
+          cargo build --release --locked
+          d=padcraft-${GITHUB_REF_NAME#v}-${{ matrix.name }}
+          mkdir -p dist/$d
+          cp target/release/padcraft target/release/padcraft-cli README.md LICENSE-* dist/$d/
+          cp -R assets/app-icon/hicolor packaging/linux/*.desktop dist/$d/
+          tar -C dist -czf dist/$d.tar.gz $d
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --locked --target $t; done
+          app=dist/PadCraft.app/Contents
+          mkdir -p $app/MacOS $app/Resources icon.iconset
+          for b in padcraft padcraft-cli; do
+            lipo -create -output $app/MacOS/$b target/aarch64-apple-darwin/release/$b target/x86_64-apple-darwin/release/$b
+          done
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/app-icon/padcraft-1024.png --out icon.iconset/icon_${s}x${s}.png
+            sips -z $((s*2)) $((s*2)) assets/app-icon/padcraft-1024.png --out icon.iconset/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns icon.iconset -o $app/Resources/padcraft.icns
+          cat > $app/Info.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>PadCraft</string>
+          <key>CFBundleIdentifier</key><string>io.github.jlrosssc.padcraft</string>
+          <key>CFBundleExecutable</key><string>padcraft</string>
+          <key>CFBundleIconFile</key><string>padcraft</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep -s - dist/PadCraft.app
+          ditto -c -k --keepParent dist/PadCraft.app dist/padcraft-${GITHUB_REF_NAME#v}-${{ matrix.name }}.zip
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked
+          mkdir -p dist/PadCraft
+          cp target/release/padcraft.exe target/release/padcraft-cli.exe README.md LICENSE-* dist/PadCraft/
+          cd dist && 7z a padcraft-${GITHUB_REF_NAME#v}-${{ matrix.name }}.zip PadCraft
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "PadCraft $GITHUB_REF_NAME" --generate-notes || true
+          shopt -s nullglob
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip --clobber
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist && cd dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

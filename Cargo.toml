@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jlrosssc/PadCraft"
+
+[workspace.dependencies]
+padcraft-core = { path = "crates/core" }
+padcraft-share = { path = "crates/share" }
+padcraft-mcp = { path = "crates/mcp" }
+padcraft-ui-egui = { path = "crates/ui-egui" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
+base64 = "0.22"
+diffy = "0.4"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+dirs = "6"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+egui = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
+rfd = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = "thin"
+strip = true

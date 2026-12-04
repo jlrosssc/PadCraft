@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PadCraft
+GenericName=Notes
+Comment=Notes that live in your own folder, synced by your own cloud
+Exec=padcraft
+Icon=io.github.jlrosssc.padcraft
+Categories=Office;Utility;
+Keywords=notes;memo;checklist;
+StartupWMClass=io.github.jlrosssc.padcraft
+Terminal=false

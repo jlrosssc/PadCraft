@@ -1,0 +1,202 @@
+//! The windows on top of the main one.
+
+use egui::{Context, Id, Modal};
+use padcraft_core::config::{Config, cloud_folders};
+
+use crate::PadCraft;
+
+pub enum Dialog {
+    Settings { draft: Config, copy_notes: bool },
+    Share { note: String, write: bool, label: String, days: u32 },
+    Folder { id: Option<String>, name: String },
+    Lock { password: String, again: String },
+    ConfirmPurge(Vec<String>),
+    ConfirmDeleteFolder(String),
+}
+
+fn buttons(ui: &mut egui::Ui, ok: &str) -> (bool, bool) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| (ui.button(ok).clicked(), ui.button("Cancel").clicked())).inner
+}
+
+pub fn show(app: &mut PadCraft, ctx: &Context) {
+    let Some(mut dialog) = app.dialog.take() else { return };
+    let mut keep = true;
+    let modal = Modal::new(Id::unique("dialog")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        match &mut dialog {
+            Dialog::Settings { draft, copy_notes } => {
+                ui.heading("Settings");
+                ui.add_space(6.0);
+                ui.strong("Where notes are kept");
+                ui.label("To use your notes on several computers, pick a folder inside OneDrive, Nextcloud, Dropbox or another sync client, and choose the same folder on each computer.");
+                let mut path = draft.library.display().to_string();
+                ui.horizontal(|ui| {
+                    if ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0)).changed() {
+                        draft.library = path.clone().into();
+                    }
+                    if ui.button("Browse…").clicked()
+                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    {
+                        draft.library = dir;
+                    }
+                });
+                let found = cloud_folders();
+                if !found.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Found:");
+                        for (name, dir) in found {
+                            if ui.button(&name).on_hover_text(dir.display().to_string()).clicked() {
+                                draft.library = dir.join("PadCraft");
+                            }
+                        }
+                    });
+                }
+                if draft.library != app.config.library {
+                    ui.checkbox(copy_notes, "Copy my current notes there");
+                }
+                ui.separator();
+                ui.strong("Sharing with people outside your account");
+                ui.checkbox(&mut draft.share_enabled, "Answer share links while PadCraft is open");
+                ui.horizontal(|ui| {
+                    ui.label("Port");
+                    ui.add(egui::DragValue::new(&mut draft.share_port).range(1024..=65535));
+                });
+                ui.label("Public address (optional)");
+                ui.add(egui::TextEdit::singleline(&mut draft.public_url).hint_text("https://my-computer.example.ts.net").desired_width(440.0));
+                ui.small("Without one, links use this computer's network address and work only on your network or VPN. The connection is plain HTTP; for the internet use an HTTPS front such as Tailscale Funnel.");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Appearance");
+                    for (value, name) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
+                        ui.selectable_value(&mut draft.theme, value.to_string(), name);
+                    }
+                });
+                let (ok, cancel) = buttons(ui, "Apply");
+                if ok {
+                    keep = !app.apply_settings(draft.clone(), *copy_notes, ui.ctx());
+                }
+                keep &= !cancel;
+            }
+            Dialog::Share { note, write, label, days } => {
+                ui.heading("Share with someone outside your account");
+                if !app.config.share_enabled {
+                    ui.label("Share links are not being answered on this computer.");
+                    if ui.button("Turn sharing on").clicked() {
+                        app.config.share_enabled = true;
+                        app.save_config();
+                        app.restart_server();
+                    }
+                } else if app.server.is_none() {
+                    ui.colored_label(ui.visuals().error_fg_color, "The share server could not start. Check the port in Settings.");
+                } else {
+                    ui.small("Links work while PadCraft is open on this computer. Anyone who has a link gets its access.");
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(write, false, "Can read");
+                    ui.selectable_value(write, true, "Can read and write");
+                });
+                ui.add(egui::TextEdit::singleline(label).hint_text("Who is it for? (only you see this)").desired_width(440.0));
+                ui.horizontal(|ui| {
+                    ui.label("Expires after");
+                    ui.add(egui::DragValue::new(days).range(0..=365));
+                    ui.label(if *days == 0 { "days (never)" } else { "days" });
+                });
+                if ui.button("Create link and copy it").clicked() {
+                    app.flush();
+                    if let Some(library) = &app.library {
+                        match library.create_share(note, *write, label.trim(), (*days > 0).then_some(*days)) {
+                            Ok(share) => {
+                                ui.ctx().copy_text(format!("{}/s/{}", app.config.share_base(), share.token));
+                                app.status = "Link copied".into();
+                                label.clear();
+                            }
+                            Err(e) => app.status = e.to_string(),
+                        }
+                    }
+                }
+                ui.separator();
+                let shares: Vec<_> = app.library.as_ref().map(|l| l.shares()).unwrap_or_default().into_iter().filter(|s| s.note == *note).collect();
+                if shares.is_empty() {
+                    ui.label("No links for this note yet.");
+                }
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for share in shares {
+                        ui.horizontal(|ui| {
+                            ui.label(if share.write { "Read and write" } else { "Read only" });
+                            ui.label(if share.label.is_empty() { "(unnamed)" } else { &share.label });
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(format!("{}/s/{}", app.config.share_base(), share.token));
+                                app.status = "Link copied".into();
+                            }
+                            if ui.button("Turn off").clicked()
+                                && let Some(library) = &app.library
+                                && let Err(e) = library.revoke_share(&share.token)
+                            {
+                                app.status = e.to_string();
+                            }
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+                if !app.status.is_empty() {
+                    ui.label(&app.status);
+                }
+                keep = !ui.button("Done").clicked();
+            }
+            Dialog::Folder { id, name } => {
+                ui.heading(if id.is_some() { "Rename folder" } else { "New folder" });
+                let field = ui.add(egui::TextEdit::singleline(name).hint_text("Name"));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !enter {
+                    field.request_focus();
+                }
+                let (ok, cancel) = buttons(ui, "Save");
+                if (ok || enter) && !name.trim().is_empty() {
+                    app.save_folder(id.as_deref(), name);
+                    keep = false;
+                }
+                keep &= !cancel;
+            }
+            Dialog::Lock { password, again } => {
+                ui.heading("Lock this note");
+                ui.label("The text is encrypted with this password. There is no way to recover a forgotten password. The title stays visible, and share links stop working.");
+                ui.add(egui::TextEdit::singleline(password).password(true).hint_text("Password"));
+                ui.add(egui::TextEdit::singleline(again).password(true).hint_text("Password again"));
+                let (ok, cancel) = buttons(ui, "Lock");
+                if ok {
+                    if password.is_empty() || password != again {
+                        app.status = "The passwords do not match".into();
+                        ui.label(&app.status);
+                    } else {
+                        app.lock_open_note(password);
+                        keep = false;
+                    }
+                }
+                keep &= !cancel;
+            }
+            Dialog::ConfirmPurge(ids) => {
+                ui.heading("Delete for good?");
+                ui.label(format!("{} note(s) will be removed from every computer. This cannot be undone.", ids.len()));
+                let (ok, cancel) = buttons(ui, "Delete");
+                if ok {
+                    app.purge(ids);
+                }
+                keep = !(ok || cancel);
+            }
+            Dialog::ConfirmDeleteFolder(id) => {
+                ui.heading("Delete this folder?");
+                ui.label("Its notes move to Recently Deleted.");
+                let (ok, cancel) = buttons(ui, "Delete folder");
+                if ok {
+                    app.delete_folder(id);
+                }
+                keep = !(ok || cancel);
+            }
+        }
+    });
+    if keep && !modal.should_close() {
+        app.dialog = Some(dialog);
+    }
+}

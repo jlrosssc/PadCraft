@@ -1,0 +1,459 @@
+//! The library: a folder of plain files that any sync client can mirror.
+//!
+//! ```text
+//! notes/<id>.md              one note per file
+//! folders/<id>.json          one folder per file
+//! attachments/<id>/<name>    files added to a note
+//! shares/<token>.json        outside share links
+//! history/<id>/<time>.md     earlier versions, kept before a merge or an outsider's edit
+//! ```
+//!
+//! One file per thing means two computers changing different notes never collide. When they change
+//! the same note, [`Library::save`] merges against the version the editor started from.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::note::{Folder, Meta, Note, safe_name};
+use crate::{Error, Result, now_ms, random_hex};
+
+pub const TRASH_DAYS: i64 = 30;
+pub const MAX_ATTACHMENT: u64 = 25 * 1024 * 1024;
+const HISTORY_KEPT: usize = 20;
+
+#[derive(Debug)]
+pub enum SaveOutcome {
+    /// Written as given.
+    Saved(Note),
+    /// Someone else had changed it; both sets of changes are in the result.
+    Merged(Note),
+    /// The changes overlap. `current` is what is on disk; yours are in the note `copy`.
+    Conflict { current: Note, copy: Note },
+}
+
+impl SaveOutcome {
+    pub fn note(&self) -> &Note {
+        match self {
+            SaveOutcome::Saved(n) | SaveOutcome::Merged(n) => n,
+            SaveOutcome::Conflict { current, .. } => current,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Library {
+    root: PathBuf,
+}
+
+impl Library {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
+        let root = root.into();
+        for sub in ["notes", "folders", "attachments", "shares", "history"] {
+            fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(Library { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Writes through a hidden temporary file so a sync client never sees half a file.
+    pub(crate) fn write_atomic(&self, path: &Path, data: &[u8]) -> Result<()> {
+        let parent = path.parent().ok_or_else(|| Error::Invalid("bad path".into()))?;
+        fs::create_dir_all(parent)?;
+        let tmp = parent.join(format!(".tmp-{}", random_hex(6)?));
+        let done = fs::File::create(&tmp)
+            .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
+            .and_then(|()| fs::rename(&tmp, path));
+        if done.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        Ok(done?)
+    }
+
+    /// Serialises read-modify-write between the app, the CLI and the share server on this computer.
+    fn guard(&self) -> Result<fs::File> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.root.canonicalize().unwrap_or_else(|_| self.root.clone()).hash(&mut h);
+        let dir = crate::config::config_dir().join("locks");
+        fs::create_dir_all(&dir)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{:016x}", h.finish())))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn note_path(&self, id: &str) -> Result<PathBuf> {
+        if !safe_name(id) {
+            return Err(Error::NotFound);
+        }
+        Ok(self.root.join("notes").join(format!("{id}.md")))
+    }
+
+    pub fn read(&self, id: &str) -> Result<Note> {
+        let path = self.note_path(id)?;
+        let mut note = Note::decode(id, &fs::read_to_string(&path)?)?;
+        if note.meta.modified == 0 {
+            // A plain Markdown file dropped into the folder: take its time from the file.
+            let ms = fs::metadata(&path)?
+                .modified()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+            note.meta.modified = ms;
+            note.meta.created = ms;
+        }
+        Ok(note)
+    }
+
+    fn write(&self, note: &Note) -> Result<()> {
+        self.write_atomic(&self.note_path(&note.id)?, note.encode()?.as_bytes())
+    }
+
+    /// Every note, deleted ones included, and a message for each file that could not be read.
+    pub fn notes(&self) -> Result<(Vec<Note>, Vec<String>)> {
+        let mut notes = Vec::new();
+        let mut problems = Vec::new();
+        for entry in fs::read_dir(self.root.join("notes"))? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".md").filter(|id| safe_name(id)) else {
+                continue;
+            };
+            match self.read(id) {
+                Ok(n) => notes.push(n),
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        notes.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)));
+        Ok((notes, problems))
+    }
+
+    /// Changes whenever a file in the library changes, so a running app can notice synced edits.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut items = Vec::new();
+        for sub in ["notes", "folders", "shares"] {
+            for e in fs::read_dir(self.root.join(sub)).into_iter().flatten().flatten() {
+                if let Ok(m) = e.metadata() {
+                    items.push((e.path(), m.len(), m.modified().ok()));
+                }
+            }
+        }
+        items.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        items.hash(&mut h);
+        h.finish()
+    }
+
+    pub fn create(&self, body: &str, folder: Option<&str>) -> Result<Note> {
+        let now = now_ms();
+        let note = Note {
+            id: random_hex(8)?,
+            meta: Meta {
+                folder: folder.map(Into::into),
+                created: now,
+                modified: now,
+                ..Meta::default()
+            },
+            body: body.into(),
+        };
+        self.write(&note)?;
+        Ok(note)
+    }
+
+    /// Saves `new`, which was edited from `base`. Changes made on disk since `base` are kept.
+    pub fn save(&self, base: &Note, new: &Note) -> Result<SaveOutcome> {
+        let _guard = self.guard()?;
+        let mut out = new.clone();
+        out.meta.modified = if new.body == base.body { base.meta.modified } else { now_ms() };
+        let disk = match self.read(&new.id) {
+            Ok(d) => d,
+            // Removed elsewhere while being edited: keep the person's work.
+            Err(Error::NotFound) => {
+                self.write(&out)?;
+                return Ok(SaveOutcome::Saved(out));
+            }
+            Err(e) => return Err(e),
+        };
+        if disk == *base {
+            self.write(&out)?;
+            return Ok(SaveOutcome::Saved(out));
+        }
+
+        // Header fields: ours where we changed them, theirs otherwise.
+        macro_rules! pick {
+            ($f:ident) => {
+                if new.meta.$f == base.meta.$f {
+                    out.meta.$f = disk.meta.$f.clone();
+                }
+            };
+        }
+        pick!(folder);
+        pick!(pinned);
+        pick!(trashed);
+        out.meta.modified = out.meta.modified.max(disk.meta.modified);
+
+        let merged = if new.body == base.body && new.meta.lock == base.meta.lock {
+            out.meta.lock = disk.meta.lock.clone();
+            Some(disk.body.clone())
+        } else if (disk.body == base.body && disk.meta.lock == base.meta.lock) || (disk.body == new.body && disk.meta.lock == new.meta.lock) {
+            Some(new.body.clone())
+        } else if base.is_locked() || new.is_locked() || disk.is_locked() {
+            // Ciphertext cannot be merged line by line.
+            None
+        } else {
+            merge(&base.body, &new.body, &disk.body)
+        };
+
+        match merged {
+            Some(body) => {
+                out.body = body;
+                self.keep_history(&disk)?;
+                self.write(&out)?;
+                Ok(SaveOutcome::Merged(out))
+            }
+            None => {
+                let mut copy = new.clone();
+                copy.id = random_hex(8)?;
+                copy.meta.modified = now_ms();
+                match &mut copy.meta.lock {
+                    Some(lock) => lock.title.push_str(" (conflicted copy)"),
+                    None => copy.body = format!("{} (conflicted copy)\n\n{}", copy.title(), copy.body),
+                }
+                self.write(&copy)?;
+                Ok(SaveOutcome::Conflict { current: disk, copy })
+            }
+        }
+    }
+
+    /// Reads, changes and writes a note in one step.
+    pub fn update(&self, id: &str, change: impl FnOnce(&mut Note)) -> Result<Note> {
+        let _guard = self.guard()?;
+        let mut note = self.read(id)?;
+        let before = note.clone();
+        change(&mut note);
+        if note.body != before.body {
+            note.meta.modified = now_ms();
+        }
+        self.write(&note)?;
+        Ok(note)
+    }
+
+    pub fn trash(&self, id: &str) -> Result<Note> {
+        self.update(id, |n| {
+            n.meta.trashed = Some(now_ms());
+            n.meta.pinned = false;
+        })
+    }
+
+    pub fn restore(&self, id: &str) -> Result<Note> {
+        self.update(id, |n| n.meta.trashed = None)
+    }
+
+    /// Deletes a note for good, with its share links.
+    pub fn purge(&self, id: &str) -> Result<()> {
+        fs::remove_file(self.note_path(id)?)?;
+        for share in self.shares().into_iter().filter(|s| s.note == id) {
+            self.revoke_share(&share.token)?;
+        }
+        let used = format!("attachments/{id}/");
+        if !self.notes()?.0.iter().any(|n| n.body.contains(&used)) {
+            let _ = fs::remove_dir_all(self.root.join("attachments").join(id));
+        }
+        let _ = fs::remove_dir_all(self.root.join("history").join(id));
+        Ok(())
+    }
+
+    /// Removes notes that have been in Recently Deleted for more than [`TRASH_DAYS`].
+    pub fn purge_expired(&self) -> Result<usize> {
+        let cutoff = now_ms() - TRASH_DAYS * 86_400_000;
+        let old: Vec<String> = self
+            .notes()?
+            .0
+            .into_iter()
+            .filter(|n| n.meta.trashed.is_some_and(|t| t < cutoff))
+            .map(|n| n.id)
+            .collect();
+        for id in &old {
+            self.purge(id)?;
+        }
+        Ok(old.len())
+    }
+
+    pub fn folders(&self) -> Vec<Folder> {
+        let mut out: Vec<Folder> = fs::read_dir(self.root.join("folders"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_str()?.strip_suffix(".json")?.to_string();
+                let mut f: Folder = serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok()?;
+                f.id = id;
+                Some(f)
+            })
+            .collect();
+        out.sort_by_key(|f| (f.name.to_lowercase(), f.id.clone()));
+        out
+    }
+
+    fn write_folder(&self, folder: &Folder) -> Result<()> {
+        if !safe_name(&folder.id) {
+            return Err(Error::NotFound);
+        }
+        let json = serde_json::to_string(folder).map_err(|e| Error::Invalid(e.to_string()))?;
+        self.write_atomic(&self.root.join("folders").join(format!("{}.json", folder.id)), json.as_bytes())
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<Folder> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("the folder needs a name".into()));
+        }
+        let folder = Folder {
+            id: random_hex(8)?,
+            name: name.into(),
+        };
+        self.write_folder(&folder)?;
+        Ok(folder)
+    }
+
+    pub fn rename_folder(&self, id: &str, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("the folder needs a name".into()));
+        }
+        if !self.folders().iter().any(|f| f.id == id) {
+            return Err(Error::NotFound);
+        }
+        self.write_folder(&Folder {
+            id: id.into(),
+            name: name.trim().into(),
+        })
+    }
+
+    /// Removes a folder; its notes go to Recently Deleted.
+    pub fn delete_folder(&self, id: &str) -> Result<()> {
+        if !self.folders().iter().any(|f| f.id == id) {
+            return Err(Error::NotFound);
+        }
+        for note in self.notes()?.0 {
+            if note.meta.folder.as_deref() == Some(id) {
+                self.update(&note.id, |n| {
+                    n.meta.folder = None;
+                    n.meta.trashed.get_or_insert_with(now_ms);
+                })?;
+            }
+        }
+        fs::remove_file(self.root.join("folders").join(format!("{id}.json")))?;
+        Ok(())
+    }
+
+    /// Copies a file into the note's attachments. Returns the Markdown that refers to it.
+    pub fn attach(&self, id: &str, source: &Path) -> Result<String> {
+        if self.read(id)?.is_locked() {
+            return Err(Error::Invalid("unlock the note before adding files".into()));
+        }
+        let meta = fs::metadata(source)?;
+        if !meta.is_file() || meta.len() > MAX_ATTACHMENT {
+            return Err(Error::Invalid("attachments must be files of at most 25 MB".into()));
+        }
+        let original = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::Invalid("unnamed file".into()))?;
+        // Only characters that need no escaping in Markdown or in a web address.
+        let clean: String = original
+            .chars()
+            .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+            .collect();
+        let clean = clean.trim_start_matches('.');
+        let clean = if clean.is_empty() { "file" } else { clean };
+        let dir = self.root.join("attachments").join(id);
+        fs::create_dir_all(&dir)?;
+        let mut name = clean.to_string();
+        let mut n = 2;
+        while dir.join(&name).exists() {
+            name = format!("{n}-{clean}");
+            n += 1;
+        }
+        self.write_atomic(&dir.join(&name), &fs::read(source)?)?;
+        let image = is_image(&name);
+        Ok(format!("{}[{name}](attachments/{id}/{name})", if image { "!" } else { "" }))
+    }
+
+    /// The file behind `attachments/<id>/<name>`, if both parts are plain names.
+    pub fn attachment(&self, id: &str, name: &str) -> Option<PathBuf> {
+        if !safe_name(id) || !safe_name(name) {
+            return None;
+        }
+        let path = self.root.join("attachments").join(id).join(name);
+        // A link planted in a shared sync folder must not reach outside the library.
+        let real = path.canonicalize().ok()?;
+        real.starts_with(self.root.canonicalize().ok()?.join("attachments")).then_some(real)
+    }
+
+    /// Keeps a copy of a version that is about to be replaced.
+    pub fn keep_history(&self, note: &Note) -> Result<()> {
+        let dir = self.root.join("history").join(&note.id);
+        self.write_atomic(&dir.join(format!("{}-{}.md", now_ms(), random_hex(2)?)), note.encode()?.as_bytes())?;
+        let mut old: Vec<PathBuf> = fs::read_dir(&dir)?.flatten().map(|e| e.path()).collect();
+        old.sort();
+        let extra = old.len().saturating_sub(HISTORY_KEPT);
+        for path in old.into_iter().take(extra) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    /// Notes containing every word of `query`. A locked note is matched on its title only.
+    pub fn search<'a>(notes: &'a [Note], query: &str) -> Vec<&'a Note> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        notes
+            .iter()
+            .filter(|n| {
+                let hay = if n.is_locked() { n.title() } else { n.body.clone() }.to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect()
+    }
+
+    /// Copies notes, folders and attachments into another library, never overwriting.
+    pub fn copy_into(&self, other: &Library) -> Result<()> {
+        fn copy(from: &Path, to: &Path) -> Result<()> {
+            fs::create_dir_all(to)?;
+            for e in fs::read_dir(from)? {
+                let e = e?;
+                let target = to.join(e.file_name());
+                if e.file_type()?.is_dir() {
+                    copy(&e.path(), &target)?;
+                } else if e.file_type()?.is_file() && !target.exists() {
+                    fs::copy(e.path(), target)?;
+                }
+            }
+            Ok(())
+        }
+        for sub in ["notes", "folders", "attachments", "history"] {
+            copy(&self.root.join(sub), &other.root.join(sub))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn is_image(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e))
+}
+
+/// Three-way line merge; `None` when both sides changed the same lines.
+fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    // A final newline on every side keeps an appended line from reading as an edit of the last one.
+    let nl = |s: &str| format!("{s}\n");
+    let mut out = diffy::merge(&nl(base), &nl(ours), &nl(theirs)).ok()?;
+    out.pop();
+    Some(out)
+}

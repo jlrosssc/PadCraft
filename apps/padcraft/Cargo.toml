@@ -1,0 +1,19 @@
+[package]
+name = "padcraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+padcraft-core = { workspace = true }
+padcraft-ui-egui = { workspace = true }
+eframe = { workspace = true }
+image = { workspace = true }
+
+# GNOME on Wayland draws no title bar for a client; this does.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }

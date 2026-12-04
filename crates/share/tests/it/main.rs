@@ -1,0 +1,81 @@
+#![allow(clippy::unwrap_used)]
+use std::io::{Read, Write};
+
+use padcraft_core::Library;
+use padcraft_share::{Request, handle, start};
+
+fn library() -> Library {
+    let dir = std::env::temp_dir().join(format!("nc-share-{}", padcraft_core::random_hex(8).unwrap()));
+    Library::open(dir).unwrap()
+}
+
+fn call(lib: &Library, method: &str, path: &str, body: &str) -> (u16, String) {
+    let r = handle(
+        lib,
+        &Request {
+            method: method.into(),
+            path: path.into(),
+            body: body.into(),
+        },
+    );
+    (r.status, String::from_utf8_lossy(&r.body).into_owned())
+}
+
+#[test]
+fn read_links_cannot_write_and_write_links_can() {
+    let lib = library();
+    let n = lib.create("hello", None).unwrap();
+    let read = lib.create_share(&n.id, false, "", None).unwrap().token;
+    let write = lib.create_share(&n.id, true, "", None).unwrap().token;
+    assert_eq!(call(&lib, "GET", &format!("/s/{read}"), "").0, 200);
+    assert_eq!(call(&lib, "POST", &format!("/s/{read}"), "base=hello&body=bad").0, 403);
+    assert_eq!(call(&lib, "GET", &format!("/s/{read}/edit"), "").0, 404);
+    assert_eq!(lib.read(&n.id).unwrap().body, "hello");
+    assert_eq!(call(&lib, "POST", &format!("/s/{write}"), "base=hello&body=hi+there%0D%0Aline").0, 200);
+    assert_eq!(lib.read(&n.id).unwrap().body, "hi there\nline");
+}
+
+#[test]
+fn a_page_runs_nothing_from_the_note_and_leaks_no_other_note() {
+    let lib = library();
+    let other = lib.create("private", None).unwrap();
+    let dir = lib.root().join("attachments").join(&other.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.txt"), "secret").unwrap();
+    let n = lib
+        .create(
+            &format!(
+                "<script>x()</script>\n\n[a](javascript:alert(1)) ![t](https://tracker.example/p.png) [b](attachments/{}/s.txt)",
+                other.id
+            ),
+            None,
+        )
+        .unwrap();
+    let token = lib.create_share(&n.id, false, "", None).unwrap().token;
+    let (_, page) = call(&lib, "GET", &format!("/s/{token}"), "");
+    assert!(
+        !page.contains("<script") && !page.contains("javascript:") && !page.contains("tracker.example"),
+        "{page}"
+    );
+    assert_eq!(call(&lib, "GET", &format!("/s/{token}/a/s.txt"), "").0, 404);
+    assert_eq!(call(&lib, "GET", &format!("/s/{token}/a/..%2F..%2Fnotes"), "").0, 404);
+}
+
+#[test]
+fn deleted_notes_and_unknown_tokens_are_not_served_over_a_real_socket() {
+    let lib = library();
+    let n = lib.create("socket note", None).unwrap();
+    let token = lib.create_share(&n.id, false, "", None).unwrap().token;
+    let server = start(lib.clone(), "127.0.0.1:0").unwrap();
+    let get = |path: &str| {
+        let mut s = std::net::TcpStream::connect(server.addr).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    assert!(get(&format!("/s/{token}")).contains("socket note"));
+    assert!(get("/s/0000").starts_with("HTTP/1.1 404"));
+    lib.trash(&n.id).unwrap();
+    assert!(get(&format!("/s/{token}")).starts_with("HTTP/1.1 404"));
+}

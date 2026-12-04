@@ -1,0 +1,84 @@
+//! Drives the real window headlessly: keys in, files out.
+#![allow(clippy::unwrap_used)]
+
+use eframe::App;
+use egui::{Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable};
+use padcraft_core::{Library, config::Config};
+use padcraft_ui_egui::PadCraft;
+
+fn app(lib: &Library) -> Harness<'static, Option<PadCraft>> {
+    let config = Config {
+        library: lib.root().to_path_buf(),
+        ..Config::default()
+    };
+    let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(
+        move |ui, app: &mut Option<PadCraft>| {
+            let app = app.get_or_insert_with(|| PadCraft::new(ui.ctx(), config.clone()));
+            app.ui(ui, &mut eframe::Frame::_new_kittest());
+        },
+        None,
+    );
+    harness.run_steps(3);
+    harness
+}
+
+fn library() -> Library {
+    let dir = std::env::temp_dir().join(format!("nc-ui-{}", padcraft_core::random_hex(8).unwrap()));
+    Library::open(dir).unwrap()
+}
+
+fn type_text(h: &mut Harness<'static, Option<PadCraft>>, text: &str) {
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn press(h: &mut Harness<'static, Option<PadCraft>>, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(3);
+}
+
+fn quit(h: &mut Harness<'static, Option<PadCraft>>) {
+    h.state_mut().as_mut().unwrap().on_exit(None);
+}
+
+#[test]
+fn typing_a_list_continues_it_and_saves() {
+    let lib = library();
+    let mut h = app(&lib);
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    type_text(&mut h, "- [ ] milk");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "eggs");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "done");
+    quit(&mut h);
+    let notes = lib.notes().unwrap().0;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "- [ ] milk\n- [ ] eggs\ndone");
+}
+
+#[test]
+fn an_untouched_new_note_is_not_kept() {
+    let lib = library();
+    let mut h = app(&lib);
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    quit(&mut h);
+    assert!(lib.notes().unwrap().0.is_empty());
+}
+
+#[test]
+fn typing_survives_a_change_from_another_computer() {
+    let lib = library();
+    let id = lib.create("Title\n\nfirst\n\nlast", None).unwrap().id;
+    let mut h = app(&lib);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    press(&mut h, Modifiers::COMMAND, Key::End);
+    type_text(&mut h, " mine");
+    lib.update(&id, |n| n.body = "Title\n\ntheirs\n\nlast".into()).unwrap();
+    quit(&mut h);
+    let body = lib.read(&id).unwrap().body;
+    assert!(body.contains("theirs") && body.contains("last mine"), "{body}");
+}
