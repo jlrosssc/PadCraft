@@ -129,6 +129,7 @@ pub struct PadCraft {
     wanted: Option<String>,
     /// The link just made, so the window can say what to do with it.
     just_shared: Option<String>,
+    share_edit: Option<dialogs::ShareEdit>,
     view: View,
     search: String,
     open: Option<Open>,
@@ -166,6 +167,7 @@ impl PadCraft {
             theirs: None,
             wanted: None,
             just_shared: None,
+            share_edit: None,
             view: View::All,
             search: String::new(),
             open: None,
@@ -924,6 +926,17 @@ impl PadCraft {
         )
     }
 
+    fn edit_share(&mut self, edit: &dialogs::ShareEdit) {
+        let days = edit.days_changed.then_some(edit.days);
+        let (token, write, label) = (edit.token.clone(), edit.write, edit.label.trim().to_string());
+        if let Some(share) = self.shares.iter_mut().find(|s| s.token == token) {
+            share.write = write;
+            share.label.clone_from(&label);
+        }
+        self.status = "Changed. The link is the same.".into();
+        self.job("The link was not changed", move |l| l.edit_share(&token, write, &label, days));
+    }
+
     fn revoke_share(&mut self, token: &str) {
         self.shares.retain(|s| s.token != token);
         let token = token.to_string();
@@ -1529,6 +1542,7 @@ impl PadCraft {
                 self.autosave(true);
                 self.status.clear();
                 self.just_shared = None;
+                self.share_edit = None;
                 self.dialog = Some(Dialog::Share {
                     note: id.clone(),
                     write: false,

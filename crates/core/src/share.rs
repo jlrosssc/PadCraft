@@ -267,6 +267,19 @@ impl Library {
         Ok(())
     }
 
+    /// Changes a link that is on, which stays the same link. `days` counts from now, `Some(0)`
+    /// meaning never; `None` leaves the expiry alone.
+    pub fn edit_share(&self, token: &str, write: bool, label: &str, days: Option<u32>) -> Result<()> {
+        let _guard = self.guard()?;
+        let mut share = self.share(token).ok_or(Error::NotFound)?;
+        share.write = write;
+        share.label = label.into();
+        if let Some(days) = days {
+            share.expires = (days > 0).then(|| crate::now_ms() + i64::from(days) * 86_400_000);
+        }
+        self.write_share(&share)
+    }
+
     pub fn revoke_share(&self, token: &str) -> Result<()> {
         if !valid_token(token) {
             return Err(Error::NotFound);

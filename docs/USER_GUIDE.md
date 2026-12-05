@@ -181,6 +181,10 @@ The other person presses **Add shared…** and pastes the message or the link. T
 - Their copy is kept in the `received` folder of their notes folder, unencrypted unless they press **Lock…** on it and choose their own password. While their copy is locked, nothing is received or sent; turning your link off still removes it.
 - Both of you need version 0.1.7 or later.
 
+### Changing a link
+
+Press **Edit** next to a name in the share window to change the name, read or edit access, or when it expires. The link stays the same, so there is nothing to send again. Taking away edit access discards changes of theirs that have not reached you.
+
 ### Stop sharing
 
 Open the note, press **Share…**, and press **Stop sharing** next to their name. Deleting the note also stops its links.

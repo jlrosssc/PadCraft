@@ -5,6 +5,16 @@ use padcraft_core::config::{Config, cloud_folders};
 
 use crate::{PadCraft, edit_menu};
 
+/// A link being changed in the share window.
+pub struct ShareEdit {
+    pub token: String,
+    pub label: String,
+    pub write: bool,
+    pub days: u32,
+    /// Left alone unless the number is touched.
+    pub days_changed: bool,
+}
+
 pub enum Dialog {
     Settings {
         draft: Config,
@@ -180,7 +190,7 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 if shares.is_empty() {
                     ui.label("Not shared yet.");
                 }
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for share in shares {
                         let access = if share.write { "can edit" } else { "can read" };
                         let state = match &share.app {
@@ -189,10 +199,46 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                         };
                         let name = if share.label.is_empty() { "(no name)" } else { &share.label };
                         ui.label(format!("{name} · {access} · {state}"));
+                        if let Some(mut edit) = app.share_edit.take_if(|e| e.token == share.token) {
+                            ui.group(|ui| {
+                                let field = ui.add(egui::TextEdit::singleline(&mut edit.label).hint_text("Who is it for?").desired_width(400.0));
+                                edit_menu(&field);
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut edit.write, false, "Can read");
+                                    ui.selectable_value(&mut edit.write, true, "Can edit");
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Expires in");
+                                    edit.days_changed |= ui.add(egui::DragValue::new(&mut edit.days).range(0..=365)).changed();
+                                    ui.label(if edit.days == 0 { "days (never)" } else { "days" });
+                                });
+                                let (mut save, mut cancel) = (false, false);
+                                ui.horizontal(|ui| {
+                                    save = ui.button("Save changes").clicked();
+                                    cancel = ui.button("Discard").clicked();
+                                });
+                                if save {
+                                    app.edit_share(&edit);
+                                } else if !cancel {
+                                    app.share_edit = Some(edit);
+                                }
+                            });
+                            continue;
+                        }
                         ui.horizontal(|ui| {
                             if ui.button("Copy message").clicked() {
                                 ui.ctx().copy_text(app.invitation(&share));
                                 app.status = "Message copied".into();
+                            }
+                            if ui.button("Edit").clicked() {
+                                let left = share.expires.map_or(0, |t| (t - padcraft_core::now_ms() + 86_399_999) / 86_400_000);
+                                app.share_edit = Some(ShareEdit {
+                                    token: share.token.clone(),
+                                    label: share.label.clone(),
+                                    write: share.write,
+                                    days: u32::try_from(left).unwrap_or(0).min(365),
+                                    days_changed: false,
+                                });
                             }
                             if ui.button("Stop sharing").clicked() {
                                 app.revoke_share(&share.token);

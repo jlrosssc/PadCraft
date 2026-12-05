@@ -365,6 +365,24 @@ fn sharing_asks_for_a_name_and_lists_the_person() {
     assert_eq!(lib.shares()[0].from, "Papa");
     h.get_by_label_contains("Harold · can read · has not added it yet");
     h.get_by_label_contains("Now send the copied message to Harold");
+
+    let token = lib.shares()[0].token.clone();
+    // The list scrolls: bring each control into view before clicking it.
+    h.get_by_label("Edit").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    h.query_all_by_label("Can edit").last().unwrap().scroll_to_me();
+    h.run_steps(20);
+    h.query_all_by_label("Can edit").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Save changes").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label("Save changes").click();
+    h.run_steps(3);
+    settle(&mut h);
+    let shares = lib.shares();
+    assert!(shares.len() == 1 && shares[0].token == token && shares[0].write && shares[0].expires.is_none());
 }
 
 #[test]
