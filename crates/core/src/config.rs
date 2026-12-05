@@ -21,7 +21,7 @@ pub struct Config {
     pub sort: String,
     /// Ask GitHub now and then whether there is a newer version.
     pub check_updates: bool,
-    /// Shown to people you share notes with. Empty: the computer account name.
+    /// Shown to people you share notes with. Never filled in from the computer.
     pub name: String,
 }
 
@@ -65,11 +65,7 @@ impl Config {
     }
 
     pub fn display_name(&self) -> String {
-        let name = self.name.trim();
-        if !name.is_empty() {
-            return name.into();
-        }
-        std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default()
+        self.name.trim().into()
     }
 
     /// The start of every share link, without a trailing slash.
@@ -78,7 +74,33 @@ impl Config {
         if !url.is_empty() {
             return url.into();
         }
-        format!("http://{}:{}", lan_address(), self.share_port)
+        let host = tailscale_address().unwrap_or_else(lan_address);
+        format!("http://{host}:{}", self.share_port)
+    }
+
+    /// Who can open a link made now, in words.
+    pub fn reach(&self) -> String {
+        let url = self.public_url.trim();
+        if url.starts_with("https://") {
+            "Works for anyone who can reach your public address.".into()
+        } else if !url.is_empty() {
+            format!("Works for whoever can reach {url}.")
+        } else if tailscale_address().is_some() {
+            "Works for devices on your Tailscale network.".into()
+        } else {
+            "Works only on your home network or VPN.".into()
+        }
+    }
+}
+
+/// This computer's Tailscale address, if Tailscale is carrying traffic: the route to its own
+/// service address leaves from an address in 100.64.0.0/10. Nothing is sent.
+fn tailscale_address() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("100.100.100.100:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]) => Some(ip.to_string()),
+        _ => None,
     }
 }
 

@@ -53,10 +53,13 @@ fn split(text: &str) -> Option<Link> {
     })
 }
 
-/// A pasted PadCraft link in its plain form, `http(s)://host/p/<secret><owner key>`.
+/// The PadCraft link in what was pasted, `http(s)://host/p/<secret><owner key>`: the link alone
+/// or a whole message holding it.
 pub fn parse_link(text: &str) -> Option<String> {
-    let text = text.trim().trim_end_matches('/');
-    split(text).map(|_| text.to_string())
+    text.split_whitespace()
+        .map(|word| word.trim_matches(['<', '>', '"', '\'']).trim_end_matches(['/', '.', ',']))
+        .find(|word| split(word).is_some())
+        .map(Into::into)
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {

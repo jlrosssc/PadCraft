@@ -92,7 +92,7 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.add(egui::DragValue::new(&mut draft.share_port).range(1024..=65535));
                 });
                 ui.label("Your name, as people you share with see it");
-                let name = ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text(Config::default().display_name()).desired_width(440.0));
+                let name = ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("Your name").desired_width(440.0));
                 edit_menu(&name);
                 ui.label("Public address (optional)");
                 let address = ui.add(egui::TextEdit::singleline(&mut draft.public_url).hint_text("https://my-computer.example.ts.net").desired_width(440.0));
@@ -121,68 +121,80 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 keep &= !cancel;
             }
             Dialog::Share { note, write, web, label, days } => {
-                ui.heading("Share with someone outside your account");
-                if !app.config.share_enabled {
-                    ui.label("Share links are not being answered on this computer.");
-                    if ui.button("Turn sharing on").clicked() {
-                        app.config.share_enabled = true;
-                        app.save_config();
-                        app.restart_server();
-                    }
-                } else if app.server.is_none() {
-                    ui.colored_label(ui.visuals().error_fg_color, "The share server could not start. Check the port in Settings.");
-                } else {
-                    ui.small("Links work while PadCraft is open on this computer. Anyone who has a link gets its access.");
-                }
-                ui.separator();
+                ui.heading("Share this note");
                 let locked = app.notes.iter().any(|n| n.id == *note && n.is_locked());
                 *web &= !locked;
+                let name = ui.add(egui::TextEdit::singleline(label).hint_text("Who is it for? e.g. Harold").desired_width(440.0));
+                edit_menu(&name);
+                ui.label("Your name, as they will see it");
+                let mine = ui.add(egui::TextEdit::singleline(&mut app.config.name).hint_text("Your name").desired_width(440.0));
+                edit_menu(&mine);
+                if mine.lost_focus() {
+                    app.rename_me();
+                }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(web, false, "PadCraft (encrypted, one person)");
-                    ui.add_enabled_ui(!locked, |ui| ui.selectable_value(web, true, "Web browser"));
+                    ui.selectable_value(write, false, "Can read");
+                    ui.selectable_value(write, true, "Can edit");
+                });
+                egui::CollapsingHeader::new("More options").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(web, false, "They have PadCraft (encrypted, one person)");
+                        ui.add_enabled_ui(!locked, |ui| ui.selectable_value(web, true, "Web browser"));
+                    });
+                    if *web {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Anyone with a browser link gets in, and over http:// it can be read on the network.");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Expires after");
+                        ui.add(egui::DragValue::new(days).range(0..=365));
+                        ui.label(if *days == 0 { "days (never)" } else { "days" });
+                    });
                 });
                 if locked {
                     ui.small("This note is locked: they see your last saved text. Their changes arrive while you have it unlocked.");
                 }
-                if *web {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Anyone with this link gets in, and over a plain http:// address it can be read on the network.");
-                } else {
-                    ui.small("They add it with “Add shared…”. Only the first PadCraft to use the link is let in.");
+                ui.small(app.config.reach());
+                ui.small("PadCraft must be open on this computer, and the computer awake.");
+                let shares: Vec<_> = app.shares.iter().filter(|s| s.note == *note).cloned().collect();
+                let who = label.trim().to_string();
+                let again = !who.is_empty() && shares.iter().any(|s| s.label.eq_ignore_ascii_case(&who));
+                if again {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("{who} already has a link below. Use “Copy message” there, unless they need another."));
                 }
-                ui.horizontal(|ui| {
-                    ui.selectable_value(write, false, "Can read");
-                    ui.selectable_value(write, true, "Can read and write");
-                });
-                ui.add(egui::TextEdit::singleline(label).hint_text("Who is it for? (only you see this)").desired_width(440.0));
-                ui.horizontal(|ui| {
-                    ui.label("Expires after");
-                    ui.add(egui::DragValue::new(days).range(0..=365));
-                    ui.label(if *days == 0 { "days (never)" } else { "days" });
-                });
-                if ui.button("Create link and copy it").clicked() {
-                    app.create_share(note, *write, *web, label.trim(), (*days > 0).then_some(*days));
+                let button = if again { "Make another link" } else { "Create link and copy message" };
+                let signed = !app.config.display_name().is_empty();
+                if ui.add_enabled(!who.is_empty() && signed, egui::Button::new(button)).clicked() {
+                    app.rename_me();
+                    app.create_share(note, *write, *web, &who, (*days > 0).then_some(*days));
                     label.clear();
                 }
+                if who.is_empty() || !signed {
+                    ui.small("Fill in both names first.");
+                }
+                if let Some(made) = shares.iter().find(|s| Some(&s.token) == app.just_shared.as_ref()) {
+                    ui.separator();
+                    ui.strong(format!("Now send the copied message to {}", made.label));
+                    ui.label("Paste it into a text or email. It tells them what to do.");
+                }
                 ui.separator();
-                let shares: Vec<_> = app.shares.iter().filter(|s| s.note == *note).cloned().collect();
                 if shares.is_empty() {
-                    ui.label("No links for this note yet.");
+                    ui.label("Not shared yet.");
                 }
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     for share in shares {
+                        let access = if share.write { "can edit" } else { "can read" };
+                        let state = match &share.app {
+                            None => "web link".to_string(),
+                            Some(a) => a.claimed_at.map_or_else(|| "has not added it yet".into(), |t| format!("added it {}", crate::date(t))),
+                        };
+                        let name = if share.label.is_empty() { "(no name)" } else { &share.label };
+                        ui.label(format!("{name} · {access} · {state}"));
                         ui.horizontal(|ui| {
-                            ui.label(if share.write { "Read and write" } else { "Read only" });
-                            ui.label(if share.label.is_empty() { "(unnamed)" } else { &share.label });
-                            match &share.app {
-                                None => ui.small("web"),
-                                Some(a) if a.claim.is_some() => ui.small("PadCraft, in use"),
-                                Some(_) => ui.small("PadCraft, not used yet"),
-                            };
-                            if ui.button("Copy").clicked() {
-                                ui.ctx().copy_text(share.link(&app.config.share_base()));
-                                app.status = "Link copied".into();
+                            if ui.button("Copy message").clicked() {
+                                ui.ctx().copy_text(app.invitation(&share));
+                                app.status = "Message copied".into();
                             }
-                            if ui.button("Turn off").clicked() {
+                            if ui.button("Stop sharing").clicked() {
                                 app.revoke_share(&share.token);
                             }
                         });
@@ -212,13 +224,13 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
             }
             Dialog::AddShared { link } => {
                 ui.heading("Add a note shared with you");
-                ui.label("Paste the link you were sent. The note appears in your list until the owner turns the link off.");
-                let field = ui.add(egui::TextEdit::singleline(link).hint_text("https://…/s/…").desired_width(440.0));
+                ui.label("Paste what you were sent. The note appears in your list until the owner turns the link off.");
+                let field = ui.add(egui::TextEdit::singleline(link).hint_text("Paste the link or the whole message").desired_width(440.0));
                 edit_menu(&field);
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let valid = padcraft_share::client::parse_link(link);
                 if !link.trim().is_empty() && valid.is_none() {
-                    ui.colored_label(ui.visuals().warn_fg_color, "That is not a PadCraft share link.");
+                    ui.colored_label(ui.visuals().warn_fg_color, "There is no PadCraft share link in that.");
                 }
                 let (ok, cancel) = buttons(ui, "Add");
                 if (ok || enter)

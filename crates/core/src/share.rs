@@ -257,6 +257,16 @@ impl Library {
         Ok(())
     }
 
+    /// Puts your name as it is now on every link that is on.
+    pub fn name_shares(&self, from: &str) -> Result<()> {
+        let _guard = self.guard()?;
+        for mut share in self.shares().into_iter().filter(|s| s.from != from) {
+            share.from = from.into();
+            self.write_share(&share)?;
+        }
+        Ok(())
+    }
+
     pub fn revoke_share(&self, token: &str) -> Result<()> {
         if !valid_token(token) {
             return Err(Error::NotFound);

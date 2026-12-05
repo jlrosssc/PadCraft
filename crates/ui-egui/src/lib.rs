@@ -127,6 +127,8 @@ pub struct PadCraft {
     theirs: Option<Theirs>,
     /// A shared note just added, to be opened once it is listed.
     wanted: Option<String>,
+    /// The link just made, so the window can say what to do with it.
+    just_shared: Option<String>,
     view: View,
     search: String,
     open: Option<Open>,
@@ -163,6 +165,7 @@ impl PadCraft {
             guest: None,
             theirs: None,
             wanted: None,
+            just_shared: None,
             view: View::All,
             search: String::new(),
             open: None,
@@ -438,9 +441,12 @@ impl PadCraft {
                     }
                 }
                 Event::Received(received) => self.follow_received(received),
-                Event::Shared(link) => {
-                    self.ctx.copy_text(link);
-                    self.status = "Link copied".into();
+                Event::Shared(share) => {
+                    self.ctx.copy_text(self.invitation(&share));
+                    self.status = "Message copied".into();
+                    self.just_shared = Some(share.token.clone());
+                    self.shares.retain(|s| s.token != share.token);
+                    self.shares.push(*share);
                 }
                 Event::Picture { note, name, picture } => {
                     let thumb = match picture {
@@ -856,10 +862,15 @@ impl PadCraft {
     }
 
     fn create_share(&mut self, note: &str, write: bool, web: bool, label: &str, days: Option<u32>) {
+        // A link nobody answers is no use.
+        if !self.config.share_enabled {
+            self.config.share_enabled = true;
+            self.save_config();
+            self.restart_server();
+        }
         self.autosave(true);
         self.status = "Making the link…".into();
         let (note, label) = (note.to_string(), label.to_string());
-        let base = self.config.clone();
         self.store.run(move |library, reply| {
             let made = if web {
                 library.create_share(&note, write, &label, days)
@@ -867,10 +878,38 @@ impl PadCraft {
                 library.create_app_share(&note, write, &label, days)
             };
             match made {
-                Ok(share) => reply.send(Event::Shared(share.link(&base.share_base()))),
+                Ok(share) => reply.send(Event::Shared(Box::new(share))),
                 Err(e) => reply.send(Event::Message(e.to_string())),
             }
         });
+    }
+
+    /// Saves your name if it changed, and puts it on the links already made.
+    fn rename_me(&mut self) {
+        let name = self.config.display_name();
+        if name.is_empty() || self.shares.iter().all(|s| s.from == name) && Config::load().name == self.config.name {
+            return;
+        }
+        self.save_config();
+        for share in &mut self.shares {
+            share.from.clone_from(&name);
+        }
+        self.job("Your name was not updated", move |l| l.name_shares(&name));
+    }
+
+    /// What to send the person a link is for.
+    fn invitation(&self, share: &Share) -> String {
+        let link = share.link(&self.config.share_base());
+        let mut from = self.config.display_name();
+        if from.is_empty() {
+            from = "Someone".into();
+        }
+        if share.app.is_none() {
+            return format!("{from} shared a note with you. Open this link in a web browser:\n{link}");
+        }
+        format!(
+            "{from} shared a note with you in PadCraft.\n1. Open PadCraft (get it at https://github.com/jlrosssc/PadCraft/releases).\n2. Press \"Add shared…\".\n3. Paste this whole message and press Add.\n\n{link}"
+        )
     }
 
     fn revoke_share(&mut self, token: &str) {
@@ -910,6 +949,7 @@ impl PadCraft {
         }
         self.config = new;
         self.save_config();
+        self.rename_me();
         apply_theme(ctx, &self.config.theme);
         self.restart_server();
         true
@@ -1456,6 +1496,7 @@ impl PadCraft {
             if ui.button("Share…").clicked() {
                 self.autosave(true);
                 self.status.clear();
+                self.just_shared = None;
                 self.dialog = Some(Dialog::Share {
                     note: id.clone(),
                     write: false,

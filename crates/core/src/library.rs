@@ -141,9 +141,24 @@ impl Library {
         let parent = path.parent().ok_or_else(|| Error::Invalid("bad path".into()))?;
         fs::create_dir_all(parent)?;
         let tmp = parent.join(format!(".tmp-{}", random_hex(6)?));
+        let mut unsynced = false;
         let done = fs::File::create(&tmp)
-            .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
-            .and_then(|()| fs::rename(&tmp, path));
+            .and_then(|mut f| {
+                f.write_all(data)?;
+                match f.sync_all() {
+                    Err(e) if cannot_sync(&e) => unsynced = true,
+                    other => other?,
+                }
+                Ok(())
+            })
+            .and_then(|()| fs::rename(&tmp, path))
+            // Without the flush, at least see that all of it is there.
+            .and_then(|()| {
+                if unsynced && fs::metadata(path)?.len() != data.len() as u64 {
+                    return Err(std::io::Error::other("the file did not arrive complete"));
+                }
+                Ok(())
+            });
         if done.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -559,6 +574,14 @@ impl Library {
     }
 }
 
+/// Some network volumes (WebDAV on a Mac) refuse the request to flush a file to disk.
+fn cannot_sync(e: &std::io::Error) -> bool {
+    // "Inappropriate ioctl for device", and "operation not supported" as macOS numbers it.
+    e.kind() == std::io::ErrorKind::Unsupported
+        || (cfg!(unix) && e.raw_os_error() == Some(25))
+        || (cfg!(target_os = "macos") && matches!(e.raw_os_error(), Some(45 | 102)))
+}
+
 /// Copies by reading and writing: the system's own file copy has left empty files on network
 /// drives. An empty file already there counts as missing, so a failed copy can be repeated.
 fn copy_file(from: &Path, to: &Path, dest: &Library) -> Result<()> {
@@ -585,4 +608,16 @@ fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     let mut out = diffy::merge(&nl(base), &nl(ours), &nl(theirs)).ok()?;
     out.pop();
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn only_a_refused_flush_is_forgiven() {
+        let error = std::io::Error::from_raw_os_error;
+        assert!(super::cannot_sync(&error(25)));
+        // A full disk or a failed device still counts.
+        assert!(!super::cannot_sync(&error(28)) && !super::cannot_sync(&error(5)));
+    }
 }

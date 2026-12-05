@@ -90,6 +90,7 @@ fn a_padcraft_link_is_sealed_tied_to_one_guest_and_ends_only_when_told() {
     let url = share.link(&format!("http://{}", server.addr));
     assert_eq!(parse_link(&format!(" {url} ")), Some(url.clone()));
     assert_eq!(parse_link("http://host/p/short"), None);
+    assert_eq!(parse_link(&format!("Joe shared a note.\n3. Paste this.\n\n{url}\n")), Some(url.clone()));
     // Never a web page.
     assert_eq!(call(&lib, "GET", &format!("/s/{}", share.token), "").0, 404);
 

@@ -47,7 +47,7 @@ pub enum Event {
         note: String,
         link: String,
     },
-    Shared(String),
+    Shared(Box<Share>),
     /// The notes shared with you, read again.
     Received(Vec<Received>),
     Picture {

@@ -129,13 +129,15 @@ There are two kinds of link, chosen when you make it. Neither needs an account.
 | Encrypted by PadCraft | yes, even over `http://` | no: use a Tailscale address or Funnel (`https://`) |
 | Who gets in | the first PadCraft that uses it | anyone with the link |
 
-A PadCraft link is tied to the first notes folder that uses it, so all computers syncing that folder work and nobody else does. The share window shows whether it is in use. If the wrong person got there first, or your guest starts a new folder, press **Turn off** and send a new link. Both computers' clocks must agree within 15 minutes. Send the link itself privately: whoever uses it first is let in.
+A PadCraft link is tied to the first notes folder that uses it, so all computers syncing that folder work and nobody else does. The share window shows whether it is in use. If the wrong person got there first, or your guest starts a new folder, press **Stop sharing** and send a new link. Both computers' clocks must agree within 15 minutes. Send the link itself privately: whoever uses it first is let in.
 
 **How it works:** your computer serves the note. The link works only while that computer is on, awake, and running PadCraft with sharing on.
 
-### 1. Turn sharing on
+### 1. Share
 
-Open **Settings…**, tick **Answer share links while PadCraft is open**, and **Apply**. The default port is 8787. If your computer asks whether to allow incoming connections, allow it.
+Open the note, press **Share…**, type who it is for and your own name as they should see it, choose *Can read* or *Can edit*, and press **Create link and copy message**. Sharing is switched on for you. Paste the message into a text or email: it tells them what to do, and they can paste all of it into **Add shared…**.
+
+Links use your Tailscale address if you have one, otherwise your home network address; the window says who they work for. **More options** has browser links and expiry.
 
 ### 2. Choose who can reach it
 
@@ -156,22 +158,13 @@ To stop internet access: the same command with `funnel reset` in place of `funne
 
 Do not forward port 8787 on your router: without Funnel or another HTTPS front, the connection is not encrypted.
 
-### 3. Make a link
-
-1. Open the note and press **Share…**
-2. Choose **Can read** or **Can read and write**.
-3. Optionally type who it is for, and a number of days before it expires (0 means never).
-4. Press **Create link and copy it**, and send the link.
-
-Test it first: open the link on a phone with Wi-Fi off (for internet sharing).
-
 ### What the other person sees
 
 A web page with the note. With read and write, they click **Edit**, change the text and press **Save**. If you both changed the same lines, they are asked before replacing yours, and their text is set aside for you as a conflicted copy.
 
 ### Adding a shared note to PadCraft
 
-The other person presses **Add shared…** and pastes a PadCraft link. The note appears in their list under **All Notes**, together with their own.
+The other person presses **Add shared…** and pastes the message or the link. The note appears in their list under **All Notes**, together with their own.
 
 | Mark in the list | Meaning |
 |---|---|
@@ -179,7 +172,7 @@ The other person presses **Add shared…** and pastes a PadCraft link. The note 
 | » Shared | Yours, with a link turned on |
 | « From … | Shared with you |
 
-- Your name comes from **Settings…**; empty means your computer account name.
+- Your name is the one you type in the share window or **Settings…**. Changing it updates links already made.
 - While your computer cannot be reached, they see the last copy, marked *offline*. With write access they can keep editing; the changes are sent when you are back. If you both changed the same lines, yours stays and theirs is saved on your side as a conflicted copy.
 - Turning the link off, or deleting the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
 - Attachments are not shared over a PadCraft link; a web link shows them.
@@ -188,7 +181,7 @@ The other person presses **Add shared…** and pastes a PadCraft link. The note 
 
 ### Stop sharing
 
-Open the note, press **Share…**, and press **Turn off** next to the link. Deleting the note also stops its links.
+Open the note, press **Share…**, and press **Stop sharing** next to their name. Deleting the note also stops its links.
 
 **Anyone who has a link has its access.** Send it only to the person it is for, and set an expiry when you can.
 

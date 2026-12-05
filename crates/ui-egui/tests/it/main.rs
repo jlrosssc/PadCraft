@@ -322,3 +322,47 @@ fn a_guest_can_lock_their_copy_and_open_it_again() {
     wait(&mut h, "unlocked for good", || lib.received()[0].lock.is_none());
     assert_eq!(lib.received()[0].body, "Plans\nhidden words");
 }
+
+#[test]
+fn sharing_asks_for_a_name_and_lists_the_person() {
+    let lib = library();
+    lib.create("Roadmap", None).unwrap();
+    // Sharing already on, so nothing is written to the settings file.
+    let config = Config {
+        library: lib.root().to_path_buf(),
+        share_enabled: true,
+        share_port: 0,
+        name: "Joe".into(),
+        ..Config::default()
+    };
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut Option<PadCraft>| {
+            let app = app.get_or_insert_with(|| PadCraft::new(ui.ctx(), config.clone()));
+            app.logic(ui.ctx(), &mut eframe::Frame::_new_kittest());
+            app.ui(ui, &mut eframe::Frame::_new_kittest());
+        },
+        None,
+    );
+    h.run_steps(1);
+    settle(&mut h);
+    h.get_by_label("Share…").click();
+    h.run_steps(3);
+    h.get_by_label("Create link and copy message").click();
+    h.run_steps(3);
+    assert!(lib.shares().is_empty(), "no link without a name");
+    // The search box is the other single-line field; the dialog's comes last.
+    // Search, then who it is for, then your own name.
+    let fields: Vec<_> = h.query_all_by_role(egui::Role::TextInput).collect();
+    fields[fields.len() - 2].focus();
+    drop(fields);
+    h.run_steps(2);
+    type_text(&mut h, "Harold");
+    h.get_by_label("Create link and copy message").click();
+    h.run_steps(3);
+    settle(&mut h);
+    assert_eq!(lib.shares().len(), 1);
+    lib.name_shares("Papa").unwrap();
+    assert_eq!(lib.shares()[0].from, "Papa");
+    h.get_by_label_contains("Harold · can read · has not added it yet");
+    h.get_by_label_contains("Now send the copied message to Harold");
+}

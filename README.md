@@ -20,7 +20,7 @@ This is an independent project. It is not made or endorsed by ArtCraft or by any
 - Password-locked notes (Argon2id and ChaCha20-Poly1305)
 - Recently Deleted, kept for 30 days
 - **Sync** through any folder a sync client mirrors
-- **Share one note with an outsider**, read-only or read and write, by link
+- **Share one note with an outsider**, read-only or editable, by link
 - Updates itself from GitHub releases with one click
 - A command line and an MCP server for scripts and AI agents
 
@@ -52,7 +52,7 @@ If your client downloads files only when opened, mark the PadCraft folder "alway
 
 ## Sharing with someone outside your account
 
-Open a note, press **Share…**, choose *Can read* or *Can read and write*, optionally an expiry, and send the copied link. The person needs only a web browser. **Turn off** revokes a link.
+Open a note, press **Share…**, type who it is for, choose *Can read* or *Can edit*, and press **Create link and copy message**. Paste the message to them. By default the other person uses PadCraft (**More options** has browser links). **Stop sharing** revokes it.
 
 **The link works only while a computer of yours is answering it**: PadCraft open with sharing on, or `padcraft-cli serve` on an always-on machine that syncs the same folder.
 
