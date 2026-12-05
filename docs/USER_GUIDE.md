@@ -113,9 +113,15 @@ If two computers change the same note, changes to different lines are combined. 
 
 ## Sharing a note with someone else
 
-The other person needs only a web browser, not an account. If they have PadCraft, they can also add the note to their own list (below).
+There are two kinds of link, chosen when you make it. Neither needs an account.
 
-**Encryption:** PadCraft does not encrypt the connection itself. A plain `http://` link on an ordinary network can be sniffed: the text, and the link, can be read. Use a Tailscale address or Funnel (`https://`).
+| | PadCraft (the default) | Web browser |
+|---|---|---|
+| The other person needs | PadCraft | any browser |
+| Encrypted by PadCraft | yes, even over `http://` | no: use a Tailscale address or Funnel (`https://`) |
+| Who gets in | the first PadCraft that uses it | anyone with the link |
+
+A PadCraft link is tied to the first notes folder that uses it, so all computers syncing that folder work and nobody else does. The share window shows whether it is in use. If the wrong person got there first, or your guest starts a new folder, press **Turn off** and send a new link. Both computers' clocks must agree within 15 minutes. Send the link itself privately: whoever uses it first is let in.
 
 **How it works:** your computer serves the note. The link works only while that computer is on, awake, and running PadCraft with sharing on.
 
@@ -157,7 +163,7 @@ A web page with the note. With read and write, they click **Edit**, change the t
 
 ### Adding a shared note to PadCraft
 
-The other person presses **Add shared…** and pastes the link. The note appears in their list under **All Notes**, together with their own.
+The other person presses **Add shared…** and pastes a PadCraft link. The note appears in their list under **All Notes**, together with their own.
 
 | Mark in the list | Meaning |
 |---|---|
@@ -168,7 +174,7 @@ The other person presses **Add shared…** and pastes the link. The note appears
 - Your name comes from **Settings…**; empty means your computer account name.
 - While your computer cannot be reached, they see the last copy, marked *offline*. With write access they can keep editing; the changes are sent when you are back. If you both changed the same lines, yours stays and theirs is saved on your side as a conflicted copy.
 - Turning the link off, or deleting or locking the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
-- Attachments are not copied; they open in the browser.
+- Attachments are not shared over a PadCraft link; a web link shows them.
 - Their copy is kept unencrypted in the `received` folder of their notes folder.
 - Both of you need version 0.1.6 or later.
 

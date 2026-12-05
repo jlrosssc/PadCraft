@@ -219,10 +219,11 @@ fn wait(h: &mut Harness<'static, Option<PadCraft>>, what: &str, done: impl Fn() 
 fn a_shared_note_edited_offline_reaches_its_owner_and_revoking_removes_it() {
     let owner = library();
     let n = owner.create("Plans\nfrom owner", None).unwrap();
-    let token = owner.create_share(&n.id, true, "", None).unwrap().token;
+    let share = owner.create_app_share(&n.id, true, "", None).unwrap();
+    let token = share.token.clone();
     let server = padcraft_share::start(owner.clone(), "127.0.0.1:0").unwrap();
     let address = server.addr.to_string();
-    let url = format!("http://{address}/s/{token}");
+    let url = share.link(&format!("http://{address}"));
     let guest = library();
     guest.add_received(&url, "Joe", true, "Plans\nfrom owner").unwrap();
     drop(server);

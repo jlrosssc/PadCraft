@@ -6,11 +6,28 @@ use padcraft_core::config::{Config, cloud_folders};
 use crate::{PadCraft, edit_menu};
 
 pub enum Dialog {
-    Settings { draft: Config, copy_notes: bool },
-    Share { note: String, write: bool, label: String, days: u32 },
-    Folder { id: Option<String>, name: String },
-    AddShared { link: String },
-    Lock { password: String, again: String },
+    Settings {
+        draft: Config,
+        copy_notes: bool,
+    },
+    Share {
+        note: String,
+        write: bool,
+        web: bool,
+        label: String,
+        days: u32,
+    },
+    Folder {
+        id: Option<String>,
+        name: String,
+    },
+    AddShared {
+        link: String,
+    },
+    Lock {
+        password: String,
+        again: String,
+    },
     ConfirmPurge(Vec<String>),
     ConfirmDeleteFolder(String),
 }
@@ -98,7 +115,7 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 }
                 keep &= !cancel;
             }
-            Dialog::Share { note, write, label, days } => {
+            Dialog::Share { note, write, web, label, days } => {
                 ui.heading("Share with someone outside your account");
                 if !app.config.share_enabled {
                     ui.label("Share links are not being answered on this computer.");
@@ -114,6 +131,15 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
+                    ui.selectable_value(web, false, "PadCraft (encrypted, one person)");
+                    ui.selectable_value(web, true, "Web browser");
+                });
+                if *web {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Anyone with this link gets in, and over a plain http:// address it can be read on the network.");
+                } else {
+                    ui.small("They add it with “Add shared…”. Only the first PadCraft to use the link is let in.");
+                }
+                ui.horizontal(|ui| {
                     ui.selectable_value(write, false, "Can read");
                     ui.selectable_value(write, true, "Can read and write");
                 });
@@ -124,7 +150,7 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.label(if *days == 0 { "days (never)" } else { "days" });
                 });
                 if ui.button("Create link and copy it").clicked() {
-                    app.create_share(note, *write, label.trim(), (*days > 0).then_some(*days));
+                    app.create_share(note, *write, *web, label.trim(), (*days > 0).then_some(*days));
                     label.clear();
                 }
                 ui.separator();
@@ -137,8 +163,13 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                         ui.horizontal(|ui| {
                             ui.label(if share.write { "Read and write" } else { "Read only" });
                             ui.label(if share.label.is_empty() { "(unnamed)" } else { &share.label });
+                            match &share.app {
+                                None => ui.small("web"),
+                                Some(a) if a.claim.is_some() => ui.small("PadCraft, in use"),
+                                Some(_) => ui.small("PadCraft, not used yet"),
+                            };
                             if ui.button("Copy").clicked() {
-                                ui.ctx().copy_text(format!("{}/s/{}", app.config.share_base(), share.token));
+                                ui.ctx().copy_text(share.link(&app.config.share_base()));
                                 app.status = "Link copied".into();
                             }
                             if ui.button("Turn off").clicked() {

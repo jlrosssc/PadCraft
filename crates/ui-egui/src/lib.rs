@@ -430,8 +430,8 @@ impl PadCraft {
                     }
                 }
                 Event::Received(received) => self.follow_received(received),
-                Event::Shared(token) => {
-                    self.ctx.copy_text(format!("{}/s/{token}", self.config.share_base()));
+                Event::Shared(link) => {
+                    self.ctx.copy_text(link);
                     self.status = "Link copied".into();
                 }
                 Event::Picture { note, name, picture } => {
@@ -762,13 +762,21 @@ impl PadCraft {
         self.job("Not deleted", move |l| ids.iter().try_for_each(|id| l.purge(id)));
     }
 
-    fn create_share(&mut self, note: &str, write: bool, label: &str, days: Option<u32>) {
+    fn create_share(&mut self, note: &str, write: bool, web: bool, label: &str, days: Option<u32>) {
         self.autosave(true);
         self.status = "Making the link…".into();
         let (note, label) = (note.to_string(), label.to_string());
-        self.store.run(move |library, reply| match library.create_share(&note, write, &label, days) {
-            Ok(share) => reply.send(Event::Shared(share.token)),
-            Err(e) => reply.send(Event::Message(e.to_string())),
+        let base = self.config.clone();
+        self.store.run(move |library, reply| {
+            let made = if web {
+                library.create_share(&note, write, &label, days)
+            } else {
+                library.create_app_share(&note, write, &label, days)
+            };
+            match made {
+                Ok(share) => reply.send(Event::Shared(share.link(&base.share_base()))),
+                Err(e) => reply.send(Event::Message(e.to_string())),
+            }
         });
     }
 
@@ -1088,15 +1096,15 @@ impl PadCraft {
         };
         let waiting = note.pending.is_some() || theirs.changed.is_some();
         let attached = theirs.text.contains("](attachments/");
-        let (id, url) = (theirs.id.clone(), note.url.clone());
+        let id = theirs.id.clone();
         let mut remove = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("« Shared by {from} · {state}"));
             if waiting {
                 ui.small(if online == Some(false) { "Changes waiting to be sent" } else { "Sending…" });
             }
-            if attached && ui.link("Attachments: open in browser").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+            if attached {
+                ui.small("Attachments are not shared with PadCraft links");
             }
             remove = ui.button("Remove from my list").clicked();
         });
@@ -1289,6 +1297,7 @@ impl PadCraft {
                     self.dialog = Some(Dialog::Share {
                         note: id.clone(),
                         write: false,
+                        web: false,
                         label: String::new(),
                         days: 0,
                     });

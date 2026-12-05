@@ -16,8 +16,9 @@ USAGE:
   show <id>                     print a note
   append <id> <TEXT>            add a line to a note
   delete <id> | restore <id>    to and from Recently Deleted
-  share <id> [--write] [--label NAME] [--days N]
-                                make a link for someone outside your sync account
+  share <id> [--write] [--web] [--label NAME] [--days N]
+                                make an encrypted link for another PadCraft, or with
+                                --web one that any browser opens
   shares                        list links
   unshare <token>               turn a link off
   serve [--port N] [--bind IP]  answer share links until stopped
@@ -117,12 +118,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 .map(|d| d.parse::<u32>().map_err(|_| "--days needs a number"))
                 .transpose()?;
             let write = args.iter().any(|a| a == "--write");
-            args.retain(|a| a != "--write");
+            let web = args.iter().any(|a| a == "--web");
+            args.retain(|a| a != "--write" && a != "--web");
             if let Some(odd) = args.iter().find(|a| a.starts_with('-')) {
                 return Err(format!("unknown option {odd}"));
             }
-            let s = lib.create_share(&first(&args)?, write, &label, days).map_err(e)?;
-            println!("{}/s/{}", config.share_base(), s.token);
+            let id = first(&args)?;
+            let s = if web {
+                lib.create_share(&id, write, &label, days)
+            } else {
+                lib.create_app_share(&id, write, &label, days)
+            }
+            .map_err(e)?;
+            println!("{}", s.link(&config.share_base()));
             eprintln!(
                 "{} link. It works while the app (sharing on) or `padcraft-cli serve` is running.",
                 if write { "Read/write" } else { "Read-only" }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jlrosssc/PadCraft"
@@ -22,6 +22,8 @@ base64 = "0.22"
 diffy = "0.4"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 dirs = "6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

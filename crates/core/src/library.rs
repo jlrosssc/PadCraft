@@ -4,7 +4,9 @@
 //! notes/<id>.md              one note per file
 //! folders/<id>.json          one folder per file
 //! attachments/<id>/<name>    files added to a note
-//! shares/<token>.json        outside share links
+//! shares/<token>.json        web share links
+//! appshares/<token>.json     encrypted links for another PadCraft
+//! identity.key               this folder's key as a guest
 //! received/<id>.json         notes other people shared with you, and their last known text
 //! history/<id>/<time>.md     earlier versions, kept before a merge or an outsider's edit
 //! ```
@@ -54,7 +56,7 @@ pub struct Library {
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
-        for sub in ["notes", "folders", "attachments", "shares", "history", "received"] {
+        for sub in ["notes", "folders", "attachments", "shares", "appshares", "history", "received"] {
             fs::create_dir_all(root.join(sub))?;
         }
         Ok(Library { root })
@@ -176,7 +178,7 @@ impl Library {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut items = Vec::new();
-        for sub in ["notes", "folders", "shares", "received"] {
+        for sub in ["notes", "folders", "shares", "appshares", "received"] {
             for e in fs::read_dir(self.root.join(sub)).into_iter().flatten().flatten() {
                 if let Ok(m) = e.metadata() {
                     items.push((e.path(), m.len(), m.modified().ok()));
@@ -478,6 +480,10 @@ impl Library {
         }
         for sub in ["notes", "folders", "attachments", "history", "received"] {
             copy(&self.root.join(sub), &other.root.join(sub), other)?;
+        }
+        // Without it, notes shared with you would see a stranger.
+        if self.root.join("identity.key").is_file() {
+            copy_file(&self.root.join("identity.key"), &other.root.join("identity.key"), other)?;
         }
         Ok(())
     }

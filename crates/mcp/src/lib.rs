@@ -150,7 +150,7 @@ fn call(lib: &Library, opt: &Options, name: &str, args: &Value) -> Result<Value,
             let s = lib
                 .create_share(need("id")?, flag("write"), get("label").unwrap_or_default(), days)
                 .map_err(err)?;
-            json!({"token": s.token, "url": format!("{}/s/{}", Config::load().share_base(), s.token), "write": s.write,
+            json!({"token": s.token, "url": s.link(&Config::load().share_base()), "write": s.write,
                    "note": "The link works while PadCraft (with sharing on) or `padcraft-cli serve` is running."})
         }
         "shares_list" => json!(

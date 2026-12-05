@@ -81,29 +81,39 @@ fn deleted_notes_and_unknown_tokens_are_not_served_over_a_real_socket() {
 }
 
 #[test]
-fn an_added_note_follows_its_owner_and_ends_only_when_told() {
+fn a_padcraft_link_is_sealed_tied_to_one_guest_and_ends_only_when_told() {
     use padcraft_share::client::{Failure, fetch, parse_link, push};
     let lib = library();
     let n = lib.create("Title\none\ntwo\nthree", None).unwrap();
-    let token = lib.create_share(&n.id, true, "Bob", None).unwrap().token;
+    let share = lib.create_app_share(&n.id, true, "Bob", None).unwrap();
     let server = start(lib.clone(), "127.0.0.1:0").unwrap();
-    let url = format!("http://{}/s/{token}", server.addr);
-    assert_eq!(parse_link(&format!(" {url}/edit ")), Some(url.clone()));
-    assert_eq!(parse_link("http://host/s/short"), None);
+    let url = share.link(&format!("http://{}", server.addr));
+    assert_eq!(parse_link(&format!(" {url} ")), Some(url.clone()));
+    assert_eq!(parse_link("http://host/p/short"), None);
+    // Never a web page.
+    assert_eq!(call(&lib, "GET", &format!("/s/{}", share.token), "").0, 404);
 
-    let first = fetch(&url).unwrap();
+    let (me, thief) = ([7u8; 32], [9u8; 32]);
+    let first = fetch(&url, &me).unwrap();
     assert!(first.write);
+    assert_eq!(fetch(&url, &thief), Err(Failure::Claimed));
+    assert_eq!(push(&url, &thief, &first.body, "stolen"), Err(Failure::Claimed));
+    // Someone without the right owner key learns nothing and claims nothing.
+    let mut wrong = url.clone();
+    let end = if wrong.ends_with('0') { "1" } else { "0" };
+    wrong.replace_range(wrong.len() - 1.., end);
+    assert!(matches!(fetch(&wrong, &me), Err(Failure::Offline(_))));
+
     // Both sides change different lines while apart: both are kept.
     let mut owner = lib.read(&n.id).unwrap();
     let before = owner.clone();
     owner.body = "Title\nONE\ntwo\nthree".into();
     lib.save(&before, &owner).unwrap();
-    let merged = push(&url, &first.body, "Title\none\ntwo\nTHREE").unwrap();
+    let merged = push(&url, &me, &first.body, "Title\none\ntwo\nTHREE").unwrap();
     assert_eq!(merged.outcome, "merged");
     assert_eq!(lib.read(&n.id).unwrap().body, "Title\nONE\ntwo\nTHREE");
-
     // The same line: the owner keeps theirs and gets the guest's as a copy.
-    let clash = push(&url, &first.body, "Title\nuno\ntwo\nthree").unwrap();
+    let clash = push(&url, &me, &first.body, "Title\nuno\ntwo\nthree").unwrap();
     assert_eq!(clash.outcome, "conflict");
     assert_eq!(lib.notes().unwrap().0.len(), 2);
 
@@ -111,11 +121,51 @@ fn an_added_note_follows_its_owner_and_ends_only_when_told() {
     let notes = lib.root().join("notes");
     let aside = lib.root().join("aside");
     std::fs::rename(&notes, &aside).unwrap();
-    assert!(matches!(fetch(&url), Err(Failure::Offline(_))));
+    assert!(matches!(fetch(&url, &me), Err(Failure::Offline(_))));
     std::fs::rename(&aside, &notes).unwrap();
 
-    lib.revoke_share(&token).unwrap();
-    assert_eq!(fetch(&url), Err(Failure::Gone));
+    lib.revoke_share(&share.token).unwrap();
+    assert!(lib.shares().is_empty());
+    assert_eq!(fetch(&url, &me), Err(Failure::Gone));
     drop(server);
-    assert!(matches!(fetch(&url), Err(Failure::Offline(_))));
+    assert!(matches!(fetch(&url, &me), Err(Failure::Offline(_))));
+}
+
+#[test]
+fn nothing_readable_crosses_the_network() {
+    let lib = library();
+    let n = lib.create("very secret words", None).unwrap();
+    let share = lib.create_app_share(&n.id, false, "", None).unwrap();
+    // Stand between the two and record both directions.
+    let server = start(lib.clone(), "127.0.0.1:0").unwrap();
+    let tap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = share.link(&format!("http://{}", tap.local_addr().unwrap()));
+    let to = server.addr;
+    let wire = std::thread::spawn(move || {
+        let (mut client, _) = tap.accept().unwrap();
+        let mut up = std::net::TcpStream::connect(to).unwrap();
+        let (mut from_client, mut to_server) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+        let sent = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from_client.read(&mut buf) {
+                seen.extend_from_slice(&buf[..n]);
+                if to_server.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            seen
+        });
+        let mut back = Vec::new();
+        up.read_to_end(&mut back).unwrap();
+        client.write_all(&back).unwrap();
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        back.extend(sent.join().unwrap());
+        back
+    });
+    let got = padcraft_share::client::fetch(&url, &[3u8; 32]).unwrap();
+    assert_eq!(got.body, "very secret words");
+    let wire = String::from_utf8_lossy(&wire.join().unwrap()).into_owned();
+    assert!(wire.contains("POST /p/"));
+    assert!(!wire.contains("secret words") && !wire.contains(&share.token), "{wire}");
 }

@@ -39,6 +39,23 @@ impl Received {
 }
 
 impl Library {
+    /// Who you are to the owners of links you add: one key for this notes folder, so all the
+    /// computers that sync it count as the same guest.
+    pub fn identity(&self) -> Result<[u8; 32]> {
+        let _guard = self.guard()?;
+        let path = self.root().join("identity.key");
+        match std::fs::read_to_string(&path) {
+            // A damaged file is not replaced: a new key would lose every shared note.
+            Ok(text) => crate::seal::unhex32(text.trim()).ok_or_else(|| Error::Invalid("identity.key is damaged".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let hex = random_hex(32)?;
+                self.write_atomic(&path, hex.as_bytes())?;
+                crate::seal::unhex32(&hex).ok_or_else(|| Error::Invalid("no key".into()))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn received_path(&self, id: &str) -> Result<std::path::PathBuf> {
         if !safe_name(id) {
             return Err(Error::NotFound);

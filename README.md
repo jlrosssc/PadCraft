@@ -63,7 +63,7 @@ Open a note, press **Share…**, choose *Can read* or *Can read and write*, opti
 
 - A link holds a random 256-bit token. **Anyone who has the link has its access.**
 - The built-in server speaks plain HTTP. Do not forward its port to the internet without HTTPS in front.
-- Someone with PadCraft can instead press **Add shared…** and paste the link; see the [manual](docs/USER_GUIDE.md#adding-a-shared-note-to-padcraft).
+- The default link is for another PadCraft: encrypted, tied to the first one that uses it, added with **Add shared…**. The points above and below about the web page apply to *Web browser* links; see the [manual](docs/USER_GUIDE.md#adding-a-shared-note-to-padcraft).
 - Pages run no scripts and load nothing from other sites. A link reaches one note and that note's own attachments.
 - Before an outsider's change is saved, the earlier text is kept in the library's `history/` folder.
 - Share records are files in your library, so anyone who can read the folder can read the links.
@@ -75,7 +75,7 @@ Open a note, press **Share…**, choose *Can read* or *Can read and write*, opti
 ```sh
 padcraft-cli new "Groceries"
 padcraft-cli list
-padcraft-cli share <id> --write --days 7
+padcraft-cli share <id> --write --days 7        # add --web for a browser link
 padcraft-cli serve
 padcraft-cli mcp --automation-read-root DIR --automation-write-root DIR
 ```

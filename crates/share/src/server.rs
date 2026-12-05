@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use padcraft_core::share::{Lookup, Share};
-use padcraft_core::{Library, Note, SaveOutcome};
+use padcraft_core::{Library, Note, SaveOutcome, seal};
+use serde_json::{Value, json};
 
 use crate::page::{document, escape, markdown};
 use crate::{Request, Response};
@@ -160,48 +161,80 @@ fn gone() -> Response {
     message(404, "Not available", "This link does not exist, has expired, or was turned off.")
 }
 
-fn json(status: u16, value: &serde_json::Value) -> Response {
+/// How far apart two computers' clocks may be. Older requests could be someone replaying one.
+const SKEW_MS: i64 = 15 * 60 * 1000;
+
+fn sealed(status: u16, body: Vec<u8>) -> Response {
     Response {
         status,
-        content_type: "application/json",
+        content_type: "application/octet-stream",
         headers: Vec::new(),
-        body: value.to_string().into_bytes(),
+        body,
     }
 }
 
-/// What PadCraft itself asks, for a note someone added to their list: GET reads, POST
-/// `{"base","body"}` saves.
-fn api(library: &Library, token: &str, request: &Request) -> Response {
-    let (share, note) = match library.lookup_share(token) {
-        Lookup::Found(found) => *found,
-        Lookup::Gone => return json(410, &serde_json::json!({"padcraft": 1, "gone": true})),
-        Lookup::Unavailable => return json(503, &serde_json::json!({"padcraft": 1})),
+/// What another PadCraft asks, `POST /p/<id>`: the guest's public key, then a sealed
+/// `{"ts","nonce"}` to read, with `"base"` and `"body"` to save. Anything that cannot be
+/// answered under seal gets an empty reply, which the guest takes to mean nothing.
+fn api(library: &Library, id: &str, request: &Request) -> Response {
+    let nothing = |status| sealed(status, Vec::new());
+    let share = match library.app_share(id) {
+        Ok(Some(share)) => share,
+        Ok(None) => return nothing(404),
+        Err(_) => return nothing(503),
     };
-    let reply = |body: &str, outcome: &str| {
-        json(
-            200,
-            &serde_json::json!({"padcraft": 1, "from": share.from, "write": share.write, "body": body, "outcome": outcome}),
-        )
+    let Some((guest, message)) = request.body.split_at_checked(32) else {
+        return nothing(400);
     };
-    match request.method.as_str() {
-        "GET" => reply(&note.body, "read"),
-        "POST" if share.write => {
-            let sent: Option<serde_json::Value> = serde_json::from_slice(&request.body).ok();
-            let field = |name: &str| sent.as_ref()?.get(name)?.as_str().map(|s| s.replace("\r\n", "\n"));
-            let (Some(base_text), Some(text)) = (field("base"), field("body")) else {
-                return json(400, &serde_json::json!({"padcraft": 1}));
-            };
-            if text.len() > MAX_NOTE {
-                return json(413, &serde_json::json!({"padcraft": 1}));
-            }
-            match store(library, &note, base_text, text) {
-                Ok(SaveOutcome::Saved(n)) => reply(&n.body, "saved"),
-                Ok(SaveOutcome::Merged(n)) => reply(&n.body, "merged"),
-                Ok(SaveOutcome::Conflict { current, .. }) => reply(&current.body, "conflict"),
-                Err(_) => json(503, &serde_json::json!({"padcraft": 1})),
-            }
-        }
-        _ => json(403, &serde_json::json!({"padcraft": 1})),
+    let Some(app) = &share.app else { return nothing(404) };
+    let (Ok(guest), Some(private)) = (<[u8; 32]>::try_from(guest), seal::unhex32(&app.private)) else {
+        return nothing(400);
+    };
+    let Some(key) = seal::session(&share.token, &private, &guest) else {
+        return nothing(400);
+    };
+    let asked: Option<Value> = seal::open(&key, id.as_bytes(), message).and_then(|t| serde_json::from_slice(&t).ok());
+    let Some(asked) = asked else { return nothing(400) };
+    // Every answer repeats the request's nonce, so an old one cannot be passed off as new.
+    let answer = |mut value: Value| {
+        value["echo"] = asked["nonce"].clone();
+        let context = format!("reply {id}");
+        seal::seal(&key, context.as_bytes(), value.to_string().as_bytes()).map_or_else(|_| nothing(503), |b| sealed(200, b))
+    };
+    if asked["ts"].as_i64().is_none_or(|t| (t - padcraft_core::now_ms()).abs() > SKEW_MS) {
+        return answer(json!({"state": "clock"}));
+    }
+    match library.claim_share(&share.token, &seal::hex(&guest)) {
+        Ok(true) => {}
+        Ok(false) => return answer(json!({"state": "claimed"})),
+        Err(_) => return nothing(503),
+    }
+    if share.revoked() || share.expired() {
+        return answer(json!({"state": "gone"}));
+    }
+    let note = match library.read(&share.note) {
+        Ok(note) if note.is_locked() || note.meta.trashed.is_some() => return answer(json!({"state": "gone"})),
+        Ok(note) => note,
+        Err(padcraft_core::Error::NotFound) => return answer(json!({"state": "gone"})),
+        Err(_) => return nothing(503),
+    };
+    let found = |body: &str, outcome: &str| answer(json!({"state": "ok", "from": share.from, "write": share.write, "body": body, "outcome": outcome}));
+    let Some(text) = asked["body"].as_str() else {
+        return found(&note.body, "read");
+    };
+    let Some(base) = asked["base"].as_str() else { return nothing(400) };
+    if !share.write {
+        return answer(json!({"state": "readonly"}));
+    }
+    if text.len() > MAX_NOTE {
+        return nothing(413);
+    }
+    let clean = |s: &str| s.replace("\r\n", "\n");
+    match store(library, &note, clean(base), clean(text)) {
+        Ok(SaveOutcome::Saved(n)) => found(&n.body, "saved"),
+        Ok(SaveOutcome::Merged(n)) => found(&n.body, "merged"),
+        Ok(SaveOutcome::Conflict { current, .. }) => found(&current.body, "conflict"),
+        Err(_) => nothing(503),
     }
 }
 
@@ -215,23 +248,30 @@ fn store(library: &Library, note: &Note, base: String, text: String) -> padcraft
 }
 
 /// Answers one request. Routes: `/s/<token>` (read; POST saves), `/s/<token>/edit`,
-/// `/s/<token>/a/<attachment>`.
+/// `/s/<token>/a/<attachment>`, and `/p/<id>` for another PadCraft.
 pub fn handle(library: &Library, request: &Request) -> Response {
     let mut parts = request.path.trim_start_matches('/').splitn(4, '/');
-    if parts.next() != Some("s") {
+    let kind = parts.next();
+    if kind == Some("p")
+        && request.method == "POST"
+        && let Some(id) = parts.next()
+    {
+        return api(library, id, request);
+    }
+    if kind != Some("s") {
         return gone();
     }
     let Some(token) = parts.next() else {
         return gone();
     };
     let rest = (parts.next(), parts.next());
-    if rest == (Some("api"), None) {
-        return api(library, token, request);
-    }
     let Lookup::Found(found) = library.lookup_share(token) else {
         return gone();
     };
     let (share, note) = *found;
+    if share.app.is_some() {
+        return gone();
+    }
     match (request.method.as_str(), rest) {
         ("GET", (None | Some(""), None)) => view(&share, &note, ""),
         ("GET", (Some("edit"), None)) if share.write => edit(&share, &note.body, &note.body, ""),

@@ -69,7 +69,11 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
         say(News::Added(known.id));
         return;
     }
-    let said = match client::fetch(url) {
+    let me = match library.identity() {
+        Ok(me) => me,
+        Err(e) => return say(News::Message(format!("Shared note not added: {e}"))),
+    };
+    let said = match client::fetch(url, &me) {
         Ok(r) => match library.add_received(url, &r.from, r.write, &r.body) {
             Ok(note) => {
                 say(News::Changed);
@@ -79,6 +83,7 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
             Err(e) => e.to_string(),
         },
         Err(Failure::Gone | Failure::ReadOnly) => "that link has expired or was turned off".into(),
+        Err(Failure::Claimed) => "someone else has already used that link. Ask the owner for a new one".into(),
         Err(Failure::Offline(why)) => {
             format!("the owner's computer did not answer. Check that PadCraft is open there with sharing on, and is up to date ({why})")
         }
@@ -89,9 +94,10 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
 /// Brings one note up to date. False if the other computer did not answer.
 fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
     let title = markdown::title(note.text());
+    let Ok(me) = library.identity() else { return false };
     let result = match &note.pending {
-        Some(p) => client::push(&note.url, &p.base, &p.body),
-        None => client::fetch(&note.url),
+        Some(p) => client::push(&note.url, &me, &p.base, &p.body),
+        None => client::fetch(&note.url, &me),
     };
     match result {
         Ok(remote) => {
@@ -103,7 +109,7 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
             take(library, note, remote, say);
             true
         }
-        Err(Failure::Gone) => {
+        Err(Failure::Gone | Failure::Claimed) => {
             if library.remove_received(&note.id).is_ok() {
                 say(News::Changed);
                 say(News::Message(format!("\u{201c}{title}\u{201d} is no longer shared with you")));
