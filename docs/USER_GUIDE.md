@@ -175,7 +175,9 @@ The other person presses **Add shared…** and pastes the message or the link. T
 - Your name is the one you type in the share window or **Settings…**. Changing it updates links already made.
 - While your computer cannot be reached, they see the last copy, marked *offline*. With write access they can keep editing; the changes are sent when you are back. If you both changed the same lines, yours stays and theirs is saved on your side as a conflicted copy.
 - Turning the link off, or deleting the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
-- Attachments are not shared over a PadCraft link; a web link shows them.
+- Attachments (up to 25 MB each) are copied to their PadCraft, encrypted on the way. With *Can edit* they can add files with **Attach…** or by dropping them on the window; one added while you are away is sent when you are back.
+- Locked notes have no attachments, and a copy with attachments cannot be locked: the files would not be encrypted.
+- Both of you need version 0.1.9 or later for files.
 - Their copy is kept in the `received` folder of their notes folder, unencrypted unless they press **Lock…** on it and choose their own password. While their copy is locked, nothing is received or sent; turning your link off still removes it.
 - Both of you need version 0.1.7 or later.
 

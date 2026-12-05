@@ -25,6 +25,7 @@ use crate::{Error, Result, now_ms, random_hex};
 pub const TRASH_DAYS: i64 = 30;
 pub const MAX_ATTACHMENT: u64 = 25 * 1024 * 1024;
 const HISTORY_KEPT: usize = 20;
+const MAX_NOTE_ATTACHMENTS: u64 = 200 * 1024 * 1024;
 
 /// Notes already read, with the size and time of the file each came from.
 pub type NoteCache = std::collections::HashMap<String, ((u64, Option<SystemTime>), Note)>;
@@ -491,16 +492,10 @@ impl Library {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error::Invalid("unnamed file".into()))?;
-        // Only characters that need no escaping in Markdown or in a web address.
-        let clean: String = original
-            .chars()
-            .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
-            .collect();
-        let clean = clean.trim_start_matches('.');
-        let clean = if clean.is_empty() { "file" } else { clean };
+        let clean = clean_name(original);
         let dir = self.root.join("attachments").join(id);
         fs::create_dir_all(&dir)?;
-        let mut name = clean.to_string();
+        let mut name = clean.clone();
         let mut n = 2;
         while dir.join(&name).exists() {
             name = format!("{n}-{clean}");
@@ -520,6 +515,52 @@ impl Library {
         // A link planted in a shared sync folder must not reach outside the library.
         let real = path.canonicalize().ok()?;
         real.starts_with(self.root.canonicalize().ok()?.join("attachments")).then_some(real)
+    }
+
+    /// One piece of a file a guest is adding to a note. It is gathered in a hidden file and takes
+    /// its name only when all `size` bytes are there. Returns how many have arrived; a piece that
+    /// does not start there is ignored. Nothing already there is ever replaced.
+    pub fn receive_attachment(&self, note: &str, name: &str, offset: u64, size: u64, data: &[u8]) -> Result<u64> {
+        let invalid = |m: &str| Error::Invalid(m.into());
+        if !safe_name(note) || !safe_name(name) || clean_name(name) != name || name.len() > 180 {
+            return Err(invalid("bad file name"));
+        }
+        if size > MAX_ATTACHMENT || offset.saturating_add(data.len() as u64) > size {
+            return Err(invalid("attachments must be files of at most 25 MB"));
+        }
+        let _guard = self.guard()?;
+        let dir = self.root.join("attachments").join(note);
+        fs::create_dir_all(&dir)?;
+        let done = dir.join(name);
+        if let Ok(m) = fs::metadata(&done) {
+            return if m.len() == size {
+                Ok(size)
+            } else {
+                Err(invalid("a file of that name is already there"))
+            };
+        }
+        // A cap on what outsiders can fill the folder with.
+        let used: u64 = fs::read_dir(&dir)?.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
+        if used.saturating_add(data.len() as u64) > MAX_NOTE_ATTACHMENTS {
+            return Err(invalid("this note has no room for more files"));
+        }
+        let part = dir.join(format!(".tmp-part-{name}"));
+        let mut have = fs::metadata(&part).map_or(0, |m| m.len());
+        if offset == 0 {
+            have = 0;
+        }
+        if offset != have {
+            return Ok(have);
+        }
+        let mut file = fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&part)?;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset))?;
+        file.write_all(data)?;
+        drop(file);
+        let have = offset + data.len() as u64;
+        if have == size {
+            fs::rename(&part, &done)?;
+        }
+        Ok(have)
     }
 
     /// Keeps a copy of a version that is about to be replaced.
@@ -594,6 +635,30 @@ fn copy_file(from: &Path, to: &Path, dest: &Library) -> Result<()> {
         return Err(Error::Invalid(format!("{} did not arrive complete", to.display())));
     }
     Ok(())
+}
+
+/// Only characters that need no escaping in Markdown or in a web address.
+pub fn clean_name(original: &str) -> String {
+    let clean: String = original
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+        .collect();
+    let clean = clean.trim_start_matches('.');
+    if clean.is_empty() { "file".into() } else { clean.into() }
+}
+
+/// The names of the files of note `id` that `text` refers to.
+pub fn attachment_names(text: &str, id: &str) -> Vec<String> {
+    let mut names: Vec<String> = text
+        .split(&format!("](attachments/{id}/"))
+        .skip(1)
+        .filter_map(|s| s.split_once(')'))
+        .map(|(name, _)| name.to_string())
+        .filter(|name| safe_name(name))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub fn is_image(name: &str) -> bool {

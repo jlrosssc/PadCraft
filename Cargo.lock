@@ -2088,6 +2088,7 @@ dependencies = [
 name = "padcraft-share"
 version = "0.1.8"
 dependencies = [
+ "base64 0.22.1",
  "padcraft-core",
  "pulldown-cmark",
  "serde",

@@ -366,3 +366,45 @@ fn sharing_asks_for_a_name_and_lists_the_person() {
     h.get_by_label_contains("Harold · can read · has not added it yet");
     h.get_by_label_contains("Now send the copied message to Harold");
 }
+
+#[test]
+fn a_guest_gets_files_and_adds_one_that_reaches_the_owner() {
+    let owner = library();
+    let n = owner.create("Plans", None).unwrap();
+    let source = owner.root().join("map.txt");
+    std::fs::write(&source, "the map").unwrap();
+    let link = owner.attach(&n.id, &source).unwrap();
+    owner.update(&n.id, |n| n.body = format!("Plans\n{link}\n")).unwrap();
+    let share = owner.create_app_share(&n.id, true, "", None).unwrap();
+    let server = padcraft_share::start(owner.clone(), "127.0.0.1:0").unwrap();
+    let url = share.link(&format!("http://{}", server.addr));
+
+    let guest = library();
+    let added = guest.add_received(&url, "Joe", true, &owner.read(&n.id).unwrap().body).unwrap();
+    let mut h = app(&guest);
+    wait(&mut h, "file fetched", || guest.received_attachment(&added.id, "map.txt").is_some());
+    h.get_by_label_contains("From Joe").click();
+    h.run_steps(3);
+    wait(&mut h, "note id known", || guest.received()[0].note == n.id);
+    h.get_by_label("Attach…");
+
+    let mine = guest.root().join("photo notes.txt");
+    std::fs::write(&mine, "from the guest").unwrap();
+    // As the Attach button does, without its file chooser.
+    let markdown = guest.attach_received(&added.id, &mine).unwrap();
+    let before = guest.received()[0].body.clone();
+    guest
+        .update_received(&added.id, |r| {
+            r.pending = Some(padcraft_core::received::Pending {
+                base: before.clone(),
+                body: format!("{before}{markdown}\n"),
+            });
+        })
+        .unwrap();
+    wait(&mut h, "sent", || owner.read(&n.id).unwrap().body.contains("photo-notes.txt"));
+    let name = padcraft_core::library::attachment_names(&owner.read(&n.id).unwrap().body, &n.id)
+        .into_iter()
+        .find(|f| f.contains("photo"))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(owner.attachment(&n.id, &name).unwrap()).unwrap(), "from the guest");
+}

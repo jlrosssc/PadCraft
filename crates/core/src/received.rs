@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::library::{MAX_ATTACHMENT, attachment_names, clean_name, is_image};
 use crate::lock::{self, LockInfo};
 use crate::note::safe_name;
 use crate::{Error, Library, Result, now_ms, random_hex};
@@ -30,6 +31,10 @@ pub struct Received {
     pub added: i64,
     pub modified: i64,
     pub pending: Option<Pending>,
+    /// The owner's id for the note, which its attachment links carry.
+    pub note: String,
+    /// Files you added that the owner does not have yet.
+    pub uploads: Vec<String>,
     /// Nothing received yet: the owner had it locked when you added it.
     pub waiting: bool,
     /// Your own password on your copy. `body` and `pending` are then kept only in `secret`.
@@ -108,8 +113,57 @@ impl Library {
         if note.lock.is_some() || note.waiting {
             return Err(Error::Invalid("that note cannot be locked now".into()));
         }
+        if !attachment_names(note.text(), &note.note).is_empty() {
+            return Err(Error::Invalid(
+                "notes with attachments cannot be locked: the files would not be encrypted".into(),
+            ));
+        }
         note.conceal(password)?;
         self.write_received(&note)
+    }
+
+    /// Where a shared note's files are kept here.
+    pub fn received_files(&self, id: &str) -> Option<std::path::PathBuf> {
+        safe_name(id).then(|| self.root().join("received").join("files").join(id))
+    }
+
+    /// A file of a shared note, if it has arrived.
+    pub fn received_attachment(&self, id: &str, name: &str) -> Option<std::path::PathBuf> {
+        let path = self.received_files(id)?.join(safe_name(name).then_some(name)?);
+        let real = path.canonicalize().ok()?;
+        real.starts_with(self.root().canonicalize().ok()?.join("received").join("files"))
+            .then_some(real)
+    }
+
+    /// Adds a file to a note shared with you, to be sent to its owner. Returns the Markdown that
+    /// refers to it.
+    pub fn attach_received(&self, id: &str, source: &std::path::Path) -> Result<String> {
+        let note = self.read_received(id)?;
+        if !note.write || note.waiting || note.note.is_empty() {
+            return Err(Error::Invalid("files cannot be added to this note yet".into()));
+        }
+        if note.lock.is_some() {
+            return Err(Error::Invalid("remove your lock before adding files: they would not be encrypted".into()));
+        }
+        let meta = std::fs::metadata(source)?;
+        if !meta.is_file() || meta.len() > MAX_ATTACHMENT {
+            return Err(Error::Invalid("attachments must be files of at most 25 MB".into()));
+        }
+        let original = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::Invalid("unnamed file".into()))?;
+        // A few random characters, so it cannot meet one of the owner's names.
+        let mut clean = clean_name(original);
+        while clean.len() > 150 {
+            clean.remove(0);
+        }
+        let name = format!("{}-{}", random_hex(3)?, clean.trim_start_matches('.'));
+        let dir = self.received_files(id).ok_or(Error::NotFound)?;
+        self.write_atomic(&dir.join(&name), &std::fs::read(source)?)?;
+        self.update_received(id, |n| n.uploads.push(name.clone()))?;
+        let image = is_image(&name);
+        Ok(format!("{}[{name}](attachments/{}/{name})", if image { "!" } else { "" }, note.note))
     }
 
     /// Takes the lock off again. It must be unlocked.
@@ -218,6 +272,10 @@ impl Library {
 
     pub fn remove_received(&self, id: &str) -> Result<()> {
         let _guard = self.guard()?;
-        Ok(std::fs::remove_file(self.received_path(id)?)?)
+        std::fs::remove_file(self.received_path(id)?)?;
+        if let Some(files) = self.received_files(id) {
+            let _ = std::fs::remove_dir_all(files);
+        }
+        Ok(())
     }
 }

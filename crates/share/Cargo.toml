@@ -14,6 +14,7 @@ pulldown-cmark = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ureq = "3"
+base64 = { workspace = true }
 
 [[test]]
 name = "it"

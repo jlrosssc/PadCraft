@@ -368,7 +368,11 @@ impl PadCraft {
                 guest::News::Online(id, status) => {
                     self.online.insert(id, status);
                 }
-                guest::News::Changed => reread = true,
+                guest::News::Changed => {
+                    // A file may have arrived.
+                    self.thumbs.retain(|_, t| !matches!(t, Thumb::Missing));
+                    reread = true;
+                }
                 guest::News::Message(m) => self.status = m,
             }
         }
@@ -431,6 +435,14 @@ impl PadCraft {
                     }
                 }
                 Event::Attached { note, link } => {
+                    if let Some(theirs) = self.theirs.as_mut().filter(|t| t.id == note) {
+                        if !theirs.text.is_empty() && !theirs.text.ends_with('\n') {
+                            theirs.text.push('\n');
+                        }
+                        theirs.text.push_str(&link);
+                        theirs.text.push('\n');
+                        theirs.changed = Some(Instant::now());
+                    }
                     if let Some(open) = self.open.iter_mut().chain(&mut self.closing).find(|o| o.base.id == note) {
                         if !open.text.is_empty() && !open.text.ends_with('\n') {
                             open.text.push('\n');
@@ -1257,16 +1269,18 @@ impl PadCraft {
         };
         let waiting = note.pending.is_some() || theirs.changed.is_some();
         let (locked, can_lock) = (note.lock.is_some(), note.lock.is_none() && !note.waiting);
-        let attached = theirs.text.contains("](attachments/");
+        let owner_note = note.note.clone();
+        let can_attach = editable && note.lock.is_none() && !owner_note.is_empty();
         let id = theirs.id.clone();
         let (mut remove, mut lock, mut lock_now, mut unlock_for_good) = (false, false, false, false);
+        let mut attach: Vec<PathBuf> = Vec::new();
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("« Shared by {from} · {state}"));
             if waiting {
                 ui.small(if online == Some(Online) { "Sending…" } else { "Changes waiting to be sent" });
             }
-            if attached {
-                ui.small("Attachments are not shared with PadCraft links");
+            if can_attach && ui.button("Attach…").on_hover_text("Or drop files onto the window").clicked() {
+                attach = rfd::FileDialog::new().pick_files().unwrap_or_default();
             }
             if can_lock {
                 lock = ui.button("Lock…").clicked();
@@ -1307,6 +1321,23 @@ impl PadCraft {
             }
             return;
         }
+        if can_attach && self.dialog.is_none() {
+            attach.extend(ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+        }
+        for path in attach {
+            let note = id.clone();
+            let ask = self.guest.as_ref().map(|g| g.ask.clone());
+            self.store.run(move |library, reply| match library.attach_received(&note, &path) {
+                Ok(link) => {
+                    reply.send(Event::Attached { note, link });
+                    if let Some(ask) = ask {
+                        let _ = ask.send(guest::Ask::Now);
+                    }
+                }
+                Err(e) => reply.send(Event::Message(e.to_string())),
+            });
+        }
+        let (thumbs, store) = (&mut self.thumbs, &mut self.store);
         let Some(theirs) = &mut self.theirs else { return };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let dark = ui.visuals().dark_mode;
@@ -1331,6 +1362,7 @@ impl PadCraft {
             if response.changed() && editable {
                 theirs.changed = Some(Instant::now());
             }
+            attachments(ui, store, &owner_note, Some(&id), &theirs.text, thumbs);
         });
     }
 
@@ -1619,7 +1651,7 @@ impl PadCraft {
                     changed |= markdown::toggle_check(&mut open.text, line);
                 }
             }
-            attachments(ui, store, &id, &open.text, thumbs);
+            attachments(ui, store, &id, None, &open.text, thumbs);
         });
         if changed {
             open.changed = Some(Instant::now());
@@ -1724,14 +1756,16 @@ fn row(ui: &mut Ui, selected: bool, title: &str, second: &str, mark: Option<&str
 }
 
 /// Pictures and files the note refers to, under the text.
-fn attachments(ui: &mut Ui, store: &mut Store, id: &str, text: &str, thumbs: &mut HashMap<(String, String), Thumb>) {
+/// `shared` is the id of a note shared with you, whose files are kept apart.
+fn attachments(ui: &mut Ui, store: &mut Store, id: &str, shared: Option<&str>, text: &str, thumbs: &mut HashMap<(String, String), Thumb>) {
     let prefix = format!("(attachments/{id}/");
     for name in text.split(&prefix).skip(1).filter_map(|s| s.split(')').next()) {
         let key = (id.to_string(), name.to_string());
         let thumb = thumbs.entry(key).or_insert_with(|| {
             let (note, name) = (id.to_string(), name.to_string());
+            let shared = shared.map(str::to_string);
             store.run(move |library, reply| {
-                let picture = match library.attachment(&note, &name) {
+                let picture = match file_of(library, &note, shared.as_deref(), &name) {
                     None => Picture::Missing,
                     Some(path) if padcraft_core::library::is_image(&name) => load_image(&path).map_or(Picture::File, Picture::Image),
                     Some(_) => Picture::File,
@@ -1762,10 +1796,10 @@ fn attachments(ui: &mut Ui, store: &mut Store, id: &str, text: &str, thumbs: &mu
                         && let Some(to) = rfd::FileDialog::new().set_file_name(name).save_file()
                     {
                         let (note, name) = (id.to_string(), name.to_string());
+                        let shared = shared.map(str::to_string);
                         store.run(move |library, reply| {
-                            let copied = library
-                                .attachment(&note, &name)
-                                .map(|from| std::fs::read(from).and_then(|data| std::fs::write(to, data)));
+                            let copied =
+                                file_of(library, &note, shared.as_deref(), &name).map(|from| std::fs::read(from).and_then(|data| std::fs::write(to, data)));
                             if !matches!(copied, Some(Ok(()))) {
                                 reply.send(Event::Message(format!("{name} could not be copied")));
                             }
@@ -1774,6 +1808,13 @@ fn attachments(ui: &mut Ui, store: &mut Store, id: &str, text: &str, thumbs: &mu
                 });
             }
         }
+    }
+}
+
+fn file_of(library: &Library, note: &str, shared: Option<&str>, name: &str) -> Option<PathBuf> {
+    match shared {
+        Some(id) => library.received_attachment(id, name),
+        None => library.attachment(note, name),
     }
 }
 

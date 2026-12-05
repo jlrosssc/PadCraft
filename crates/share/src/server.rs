@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use padcraft_core::library::{MAX_ATTACHMENT, attachment_names};
 use padcraft_core::share::{Lookup, Share};
 use padcraft_core::{Library, Note, SaveOutcome, seal};
 use serde_json::{Value, json};
@@ -161,6 +163,9 @@ fn gone() -> Response {
     message(404, "Not available", "This link does not exist, has expired, or was turned off.")
 }
 
+/// Files cross in pieces of this size, so each request stays small and quick.
+pub(crate) const CHUNK: usize = 1024 * 1024;
+
 /// How far apart two computers' clocks may be. Older requests could be someone replaying one.
 const SKEW_MS: i64 = 15 * 60 * 1000;
 
@@ -233,7 +238,34 @@ fn api(library: &Library, id: &str, request: &Request) -> Response {
         password = Some(p);
         note.body = text;
     }
-    let found = |body: &str, outcome: &str| answer(json!({"state": "ok", "from": share.from, "write": share.write, "body": body, "outcome": outcome}));
+    // Attachments: `{"file": name}` fetches a piece, with `"data"` it adds one. A locked note has
+    // none, and none can be added to it: they would not be encrypted.
+    if let Some(name) = asked["file"].as_str() {
+        if password.is_some() {
+            return answer(json!({"state": "refused", "why": "the note is locked"}));
+        }
+        let offset = asked["offset"].as_u64().unwrap_or(0);
+        let Some(data) = asked["data"].as_str() else {
+            return match piece(library, &note, name, offset) {
+                Some((size, data)) => answer(json!({"state": "file", "size": size, "data": STANDARD.encode(data)})),
+                None => answer(json!({"state": "refused", "why": "no such file"})),
+            };
+        };
+        if !share.write {
+            return answer(json!({"state": "readonly"}));
+        }
+        let (Some(size), Ok(data)) = (asked["size"].as_u64(), STANDARD.decode(data)) else {
+            return nothing(400);
+        };
+        return match library.receive_attachment(&note.id, name, offset, size, &data) {
+            Ok(have) => answer(json!({"state": "file", "have": have})),
+            Err(padcraft_core::Error::Invalid(why)) => answer(json!({"state": "refused", "why": why})),
+            Err(_) => nothing(503),
+        };
+    }
+    let found = |body: &str, outcome: &str| {
+        answer(json!({"state": "ok", "from": share.from, "write": share.write, "note": share.note, "body": body, "outcome": outcome}))
+    };
     // A snapshot is due whenever a locked note is read with its password.
     let publish = || {
         if let Some(p) = &password {
@@ -266,6 +298,23 @@ fn api(library: &Library, id: &str, request: &Request) -> Response {
         Ok(SaveOutcome::Conflict { current, .. }) => found(&current.body, "conflict"),
         Err(_) => nothing(503),
     }
+}
+
+/// Part of one of the note's own files, if the note still refers to it.
+fn piece(library: &Library, note: &Note, name: &str, offset: u64) -> Option<(u64, Vec<u8>)> {
+    use std::io::{Seek, SeekFrom};
+    if !attachment_names(&note.body, &note.id).iter().any(|n| n == name) {
+        return None;
+    }
+    let mut file = std::fs::File::open(library.attachment(&note.id, name)?).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size > MAX_ATTACHMENT {
+        return None;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut data = Vec::new();
+    file.take(CHUNK as u64).read_to_end(&mut data).ok()?;
+    Some((size, data))
 }
 
 /// An outsider's change to a note.

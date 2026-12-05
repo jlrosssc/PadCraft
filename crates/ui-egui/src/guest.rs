@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use egui::Context;
 use padcraft_core::Library;
+use padcraft_core::library::attachment_names;
 use padcraft_core::received::Received;
 use padcraft_share::client::{self, Failure, Remote};
 
@@ -97,6 +98,7 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
             Err(e) => e.to_string(),
         },
         Err(Failure::Gone | Failure::ReadOnly) => "that link has expired or was turned off".into(),
+        Err(Failure::Refused(why)) => why,
         Err(Failure::Claimed) => "someone else has already used that link. Ask the owner for a new one".into(),
         Err(Failure::Offline(why)) => {
             format!("the owner's computer did not answer. Check that PadCraft is open there with sharing on, and is up to date ({why})")
@@ -110,6 +112,12 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> Status {
     let title = note.title();
     let Ok(me) = library.identity() else { return Status::Offline };
     // A copy you have locked is only checked for the share ending: nothing is read or sent.
+    // Files go before the text that mentions them.
+    if !note.concealed
+        && let Some(status) = upload(library, note, &me, say)
+    {
+        return status;
+    }
     let result = match &note.pending {
         Some(p) => client::push(&note.url, &me, &p.base, &p.body),
         None => client::fetch(&note.url, &me),
@@ -124,6 +132,9 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> Status {
             let status = if remote.locked { Status::OwnerLocked } else { Status::Online };
             if !note.concealed {
                 take(library, note, remote, say);
+            }
+            if status == Status::Online {
+                download(library, &note.id, &me, say);
             }
             status
         }
@@ -145,7 +156,49 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> Status {
             )));
             Status::Online
         }
-        Err(Failure::Offline(_)) => Status::Offline,
+        Err(Failure::Offline(_) | Failure::Refused(_)) => Status::Offline,
+    }
+}
+
+/// Sends files you added. `Some` to stop there and try again later.
+fn upload(library: &Library, note: &Received, me: &[u8; 32], say: &impl Fn(News)) -> Option<Status> {
+    for name in &note.uploads {
+        let Some(path) = library.received_attachment(&note.id, name) else {
+            continue; // Not synced to this computer yet.
+        };
+        match client::push_file(&note.url, me, name, &path) {
+            Ok(()) => {}
+            // The text request that follows says what happened to the share.
+            Err(Failure::Gone | Failure::Claimed | Failure::ReadOnly) => return None,
+            Err(Failure::Refused(why)) => say(News::Message(format!("{name} was not accepted: {why}"))),
+            Err(Failure::Offline(why)) => {
+                if why.contains("updating") {
+                    say(News::Message(format!("{name} is waiting: {why}")));
+                }
+                return Some(Status::Offline);
+            }
+        }
+        let _ = library.update_received(&note.id, |n| n.uploads.retain(|u| u != name));
+        say(News::Changed);
+    }
+    None
+}
+
+/// Fetches files the note mentions that are not here yet. A copy you have locked keeps none:
+/// they would sit there unencrypted.
+fn download(library: &Library, id: &str, me: &[u8; 32], say: &impl Fn(News)) {
+    let Some(note) = library.received().into_iter().find(|n| n.id == id) else {
+        return;
+    };
+    if note.lock.is_some() || note.note.is_empty() {
+        return;
+    }
+    let Some(folder) = library.received_files(id) else { return };
+    for name in attachment_names(note.text(), &note.note) {
+        let to = folder.join(&name);
+        if !to.exists() && client::fetch_file(&note.url, me, &name, &to).is_ok() {
+            say(News::Changed);
+        }
     }
 }
 
@@ -172,6 +225,9 @@ fn take(library: &Library, asked: &Received, remote: Remote, say: &impl Fn(News)
             }
         }
         n.write = remote.write;
+        if !remote.note.is_empty() {
+            n.note = remote.note;
+        }
         n.from = remote.from;
         changed = *n != before;
     });

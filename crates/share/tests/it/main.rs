@@ -246,3 +246,41 @@ fn a_guests_own_lock_keeps_their_copy_unreadable_on_disk() {
     lib.unlock_received_for_good(&n.id).unwrap();
     assert!(file().contains("new words"));
 }
+
+#[test]
+fn attachments_cross_both_ways_in_pieces_and_only_where_allowed() {
+    use padcraft_share::client::{Failure, fetch, fetch_file, push_file};
+    let lib = library();
+    let n = lib.create("Files", None).unwrap();
+    // Bigger than two pieces.
+    let big: Vec<u8> = (0..2_500_000u32).map(|i| (i % 251) as u8).collect();
+    let source = lib.root().join("big.bin");
+    std::fs::write(&source, &big).unwrap();
+    let link = lib.attach(&n.id, &source).unwrap();
+    lib.update(&n.id, |n| n.body = format!("Files\n{link}")).unwrap();
+    lib.create("other", None).unwrap();
+
+    let write = lib.create_app_share(&n.id, true, "", None).unwrap();
+    let read = lib.create_app_share(&n.id, false, "", None).unwrap();
+    let server = start(lib.clone(), "127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.addr);
+    let (url, ro) = (write.link(&base), read.link(&base));
+    let me = [8u8; 32];
+    assert_eq!(fetch(&url, &me).unwrap().note, n.id);
+
+    let here = library();
+    let to = here.root().join("got").join("big.bin");
+    fetch_file(&url, &me, "big.bin", &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), big);
+    // Only files the note mentions.
+    assert!(matches!(fetch_file(&url, &me, "../../notes", &to), Err(Failure::Refused(_))));
+
+    push_file(&url, &me, "ab12-up.bin", &source).unwrap();
+    assert_eq!(std::fs::read(lib.attachment(&n.id, "ab12-up.bin").unwrap()).unwrap(), big);
+    assert_eq!(push_file(&ro, &me, "no.bin", &source), Err(Failure::ReadOnly));
+    assert!(matches!(push_file(&url, &me, "../escape", &source), Err(Failure::Refused(_))));
+    // Never over a file that is there.
+    let small = here.root().join("small");
+    std::fs::write(&small, "x").unwrap();
+    assert!(matches!(push_file(&url, &me, "big.bin", &small), Err(Failure::Refused(_))));
+}
