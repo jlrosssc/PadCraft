@@ -21,6 +21,8 @@ pub struct Config {
     pub sort: String,
     /// Ask GitHub now and then whether there is a newer version.
     pub check_updates: bool,
+    /// Shown to people you share notes with. Empty: the computer account name.
+    pub name: String,
 }
 
 impl Default for Config {
@@ -34,6 +36,7 @@ impl Default for Config {
             theme: "system".into(),
             sort: "modified".into(),
             check_updates: true,
+            name: String::new(),
         }
     }
 }
@@ -59,6 +62,14 @@ impl Config {
         let json = serde_json::to_string_pretty(self).map_err(|e| Error::Invalid(e.to_string()))?;
         std::fs::write(dir.join("config.json"), json)?;
         Ok(())
+    }
+
+    pub fn display_name(&self) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name.into();
+        }
+        std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default()
     }
 
     /// The start of every share link, without a trailing slash.

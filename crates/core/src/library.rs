@@ -5,6 +5,7 @@
 //! folders/<id>.json          one folder per file
 //! attachments/<id>/<name>    files added to a note
 //! shares/<token>.json        outside share links
+//! received/<id>.json         notes other people shared with you, and their last known text
 //! history/<id>/<time>.md     earlier versions, kept before a merge or an outsider's edit
 //! ```
 //!
@@ -53,7 +54,7 @@ pub struct Library {
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
-        for sub in ["notes", "folders", "attachments", "shares", "history"] {
+        for sub in ["notes", "folders", "attachments", "shares", "history", "received"] {
             fs::create_dir_all(root.join(sub))?;
         }
         Ok(Library { root })
@@ -78,7 +79,7 @@ impl Library {
     }
 
     /// Serialises read-modify-write between the app, the CLI and the share server on this computer.
-    fn guard(&self) -> Result<fs::File> {
+    pub(crate) fn guard(&self) -> Result<fs::File> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.root.canonicalize().unwrap_or_else(|_| self.root.clone()).hash(&mut h);
@@ -175,7 +176,7 @@ impl Library {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut items = Vec::new();
-        for sub in ["notes", "folders", "shares"] {
+        for sub in ["notes", "folders", "shares", "received"] {
             for e in fs::read_dir(self.root.join(sub)).into_iter().flatten().flatten() {
                 if let Ok(m) = e.metadata() {
                     items.push((e.path(), m.len(), m.modified().ok()));
@@ -475,7 +476,7 @@ impl Library {
             }
             Ok(())
         }
-        for sub in ["notes", "folders", "attachments", "history"] {
+        for sub in ["notes", "folders", "attachments", "history", "received"] {
             copy(&self.root.join(sub), &other.root.join(sub), other)?;
         }
         Ok(())

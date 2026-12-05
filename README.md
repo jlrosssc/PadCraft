@@ -63,6 +63,7 @@ Open a note, press **Share…**, choose *Can read* or *Can read and write*, opti
 
 - A link holds a random 256-bit token. **Anyone who has the link has its access.**
 - The built-in server speaks plain HTTP. Do not forward its port to the internet without HTTPS in front.
+- Someone with PadCraft can instead press **Add shared…** and paste the link; see the [manual](docs/USER_GUIDE.md#adding-a-shared-note-to-padcraft).
 - Pages run no scripts and load nothing from other sites. A link reaches one note and that note's own attachments.
 - Before an outsider's change is saved, the earlier text is kept in the library's `history/` folder.
 - Share records are files in your library, so anyone who can read the folder can read the links.

@@ -79,3 +79,43 @@ fn deleted_notes_and_unknown_tokens_are_not_served_over_a_real_socket() {
     lib.trash(&n.id).unwrap();
     assert!(get(&format!("/s/{token}")).starts_with("HTTP/1.1 404"));
 }
+
+#[test]
+fn an_added_note_follows_its_owner_and_ends_only_when_told() {
+    use padcraft_share::client::{Failure, fetch, parse_link, push};
+    let lib = library();
+    let n = lib.create("Title\none\ntwo\nthree", None).unwrap();
+    let token = lib.create_share(&n.id, true, "Bob", None).unwrap().token;
+    let server = start(lib.clone(), "127.0.0.1:0").unwrap();
+    let url = format!("http://{}/s/{token}", server.addr);
+    assert_eq!(parse_link(&format!(" {url}/edit ")), Some(url.clone()));
+    assert_eq!(parse_link("http://host/s/short"), None);
+
+    let first = fetch(&url).unwrap();
+    assert!(first.write);
+    // Both sides change different lines while apart: both are kept.
+    let mut owner = lib.read(&n.id).unwrap();
+    let before = owner.clone();
+    owner.body = "Title\nONE\ntwo\nthree".into();
+    lib.save(&before, &owner).unwrap();
+    let merged = push(&url, &first.body, "Title\none\ntwo\nTHREE").unwrap();
+    assert_eq!(merged.outcome, "merged");
+    assert_eq!(lib.read(&n.id).unwrap().body, "Title\nONE\ntwo\nTHREE");
+
+    // The same line: the owner keeps theirs and gets the guest's as a copy.
+    let clash = push(&url, &first.body, "Title\nuno\ntwo\nthree").unwrap();
+    assert_eq!(clash.outcome, "conflict");
+    assert_eq!(lib.notes().unwrap().0.len(), 2);
+
+    // A folder that has gone missing is not a revocation.
+    let notes = lib.root().join("notes");
+    let aside = lib.root().join("aside");
+    std::fs::rename(&notes, &aside).unwrap();
+    assert!(matches!(fetch(&url), Err(Failure::Offline(_))));
+    std::fs::rename(&aside, &notes).unwrap();
+
+    lib.revoke_share(&token).unwrap();
+    assert_eq!(fetch(&url), Err(Failure::Gone));
+    drop(server);
+    assert!(matches!(fetch(&url), Err(Failure::Offline(_))));
+}

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ColorImage, Context};
 use padcraft_core::library::NoteCache;
+use padcraft_core::received::Received;
 use padcraft_core::share::Share;
 use padcraft_core::{Folder, Library, Note, SaveOutcome};
 
@@ -32,6 +33,7 @@ pub enum Event {
         notes: Vec<Note>,
         folders: Vec<Folder>,
         shares: Vec<Share>,
+        received: Vec<Received>,
         problems: Vec<String>,
         slow: bool,
     },
@@ -46,6 +48,8 @@ pub enum Event {
         link: String,
     },
     Shared(String),
+    /// The notes shared with you, read again.
+    Received(Vec<Received>),
     Picture {
         note: String,
         name: String,
@@ -154,6 +158,7 @@ fn work(root: &Path, copy_from: Option<&Path>, queue: &Receiver<Job>, reply: &Re
                 Ok((notes, problems)) => {
                     seen = Some(fingerprint);
                     let (folders, shares) = (library.folders(), library.shares());
+                    let received = library.received();
                     took = started.elapsed();
                     *slow = took > SLOW;
                     reply.send(Event::Snapshot {
@@ -161,6 +166,7 @@ fn work(root: &Path, copy_from: Option<&Path>, queue: &Receiver<Job>, reply: &Re
                         notes,
                         folders,
                         shares,
+                        received,
                         problems,
                         slow: *slow,
                     });

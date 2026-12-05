@@ -15,6 +15,9 @@ pub struct Share {
     /// Who it was made for; shown only to you.
     #[serde(default)]
     pub label: String,
+    /// Your name, shown to the person who adds the link.
+    #[serde(default)]
+    pub from: String,
     pub created: i64,
     #[serde(default)]
     pub expires: Option<i64>,
@@ -30,7 +33,44 @@ fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// What a token leads to. `Gone` is only said when it is certain, because the person who added
+/// the link then deletes their copy; anything doubtful is `Unavailable`.
+#[derive(Debug)]
+pub enum Lookup {
+    Found(Box<(Share, crate::Note)>),
+    Gone,
+    Unavailable,
+}
+
 impl Library {
+    pub fn lookup_share(&self, token: &str) -> Lookup {
+        if !valid_token(token) {
+            return Lookup::Gone;
+        }
+        // A folder that is not there says nothing about any one link.
+        if !self.root().join("shares").is_dir() || !self.root().join("notes").is_dir() {
+            return Lookup::Unavailable;
+        }
+        let text = match std::fs::read_to_string(self.root().join("shares").join(format!("{token}.json"))) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Lookup::Gone,
+            Err(_) => return Lookup::Unavailable,
+        };
+        let Ok(mut share) = serde_json::from_str::<Share>(&text) else {
+            return Lookup::Unavailable;
+        };
+        share.token = token.into();
+        if share.expired() {
+            return Lookup::Gone;
+        }
+        match self.read(&share.note) {
+            Ok(note) if note.is_locked() || note.meta.trashed.is_some() => Lookup::Gone,
+            Ok(note) => Lookup::Found(Box::new((share, note))),
+            Err(Error::NotFound) => Lookup::Gone,
+            Err(_) => Lookup::Unavailable,
+        }
+    }
+
     pub fn create_share(&self, note: &str, write: bool, label: &str, days: Option<u32>) -> Result<Share> {
         let target = self.read(note)?;
         if target.is_locked() {
@@ -45,6 +85,7 @@ impl Library {
             note: note.into(),
             write,
             label: label.into(),
+            from: crate::config::Config::load().display_name(),
             created,
             expires: days.map(|d| created + i64::from(d) * 86_400_000),
         };

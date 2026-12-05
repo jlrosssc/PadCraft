@@ -3,6 +3,7 @@
 //!
 //! It speaks plain HTTP. On the open internet put it behind HTTPS (Tailscale Funnel, Caddy, …).
 
+pub mod client;
 mod page;
 mod server;
 

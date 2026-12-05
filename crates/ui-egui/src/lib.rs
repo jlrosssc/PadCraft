@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod editor;
+mod guest;
 mod store;
 mod updates;
 
@@ -15,6 +16,7 @@ use chrono::{DateTime, Datelike, Local};
 use egui::{Context, Key, Modifiers, RichText, Ui};
 use padcraft_core::config::Config;
 use padcraft_core::markdown::{self, LineStyle};
+use padcraft_core::received::{Pending, Received};
 use padcraft_core::{Folder, Library, Note, SaveOutcome, lock};
 
 use dialogs::Dialog;
@@ -90,6 +92,15 @@ impl Open {
     }
 }
 
+/// A note shared with you, on screen.
+struct Theirs {
+    id: String,
+    text: String,
+    /// The text before the unsaved typing.
+    base: String,
+    changed: Option<Instant>,
+}
+
 enum Thumb {
     Loading,
     Ready(egui::TextureHandle),
@@ -107,6 +118,13 @@ pub struct PadCraft {
     notes: Vec<Note>,
     folders: Vec<Folder>,
     shares: Vec<Share>,
+    received: Vec<Received>,
+    /// Whether each shared note's owner answered last time. Absent: not asked yet.
+    online: HashMap<String, bool>,
+    guest: Option<guest::Guest>,
+    theirs: Option<Theirs>,
+    /// A shared note just added, to be opened once it is listed.
+    wanted: Option<String>,
     view: View,
     search: String,
     open: Option<Open>,
@@ -138,6 +156,11 @@ impl PadCraft {
             notes: Vec::new(),
             folders: Vec::new(),
             shares: Vec::new(),
+            received: Vec::new(),
+            online: HashMap::new(),
+            guest: None,
+            theirs: None,
+            wanted: None,
             view: View::All,
             search: String::new(),
             open: None,
@@ -175,7 +198,7 @@ impl PadCraft {
 
     /// True while the folder is opening or something is still being written.
     pub fn busy(&self) -> bool {
-        self.store.busy() || self.unsaved()
+        self.store.busy() || self.unsaved() || self.theirs.as_ref().is_some_and(|t| t.changed.is_some())
     }
 
     /// Makes every disk operation this much slower. For tests.
@@ -307,6 +330,9 @@ impl PadCraft {
             }
             self.open = Some(open);
         }
+        if self.theirs.as_ref().and_then(|t| t.changed).is_some_and(|t| now || t.elapsed() >= AUTOSAVE) {
+            self.save_theirs();
+        }
         let mut closing = std::mem::take(&mut self.closing);
         for open in &mut closing {
             // Nothing more will be typed here, so there is nothing to wait for.
@@ -318,11 +344,35 @@ impl PadCraft {
         self.closing = closing;
     }
 
+    fn receive_shared(&mut self) {
+        let Some(guest) = &self.guest else { return };
+        let news: Vec<guest::News> = guest.news.try_iter().collect();
+        let mut reread = false;
+        for item in news {
+            match item {
+                guest::News::Added(id) => {
+                    self.wanted = Some(id);
+                    reread = true;
+                }
+                guest::News::Online(id, up) => {
+                    self.online.insert(id, up);
+                }
+                guest::News::Changed => reread = true,
+                guest::News::Message(m) => self.status = m,
+            }
+        }
+        if reread {
+            self.store.run(|library, reply| reply.send(Event::Received(library.received())));
+        }
+    }
+
     /// Takes in whatever the background work has finished.
     fn receive(&mut self) {
+        self.receive_shared();
         while let Ok(event) = self.store.events.try_recv() {
             match event {
                 Event::Opened(library) => {
+                    self.guest = Some(guest::Guest::start(&self.ctx, library.clone()));
                     self.library = Some(library);
                     self.restart_server();
                 }
@@ -331,6 +381,7 @@ impl PadCraft {
                     notes,
                     folders,
                     shares,
+                    received,
                     problems,
                     slow,
                 } => {
@@ -338,7 +389,7 @@ impl PadCraft {
                     self.problems = problems;
                     // Read before the latest changes were written: it would undo them on screen.
                     if after >= self.store.sent {
-                        self.snapshot(notes, folders, shares);
+                        self.snapshot(notes, folders, shares, received);
                     }
                 }
                 Event::Saved { sent, result } => {
@@ -378,6 +429,7 @@ impl PadCraft {
                         open.changed = Some(Instant::now());
                     }
                 }
+                Event::Received(received) => self.follow_received(received),
                 Event::Shared(token) => {
                     self.ctx.copy_text(format!("{}/s/{token}", self.config.share_base()));
                     self.status = "Link copied".into();
@@ -395,11 +447,35 @@ impl PadCraft {
         }
     }
 
-    fn snapshot(&mut self, notes: Vec<Note>, folders: Vec<Folder>, shares: Vec<Share>) {
+    fn follow_received(&mut self, received: Vec<Received>) {
+        self.received = received;
+        if let Some(theirs) = &mut self.theirs {
+            match self.received.iter().find(|n| n.id == theirs.id) {
+                Some(note) if theirs.changed.is_none() && theirs.text != note.text() => {
+                    theirs.text = note.text().to_string();
+                    theirs.base.clone_from(&theirs.text);
+                }
+                Some(_) => {}
+                None => self.theirs = None,
+            }
+        }
+        if let Some(id) = self.wanted.clone()
+            && self.received.iter().any(|n| n.id == id)
+        {
+            self.wanted = None;
+            self.view = View::All;
+            self.search.clear();
+            self.status.clear();
+            self.select_theirs(&id);
+        }
+    }
+
+    fn snapshot(&mut self, notes: Vec<Note>, folders: Vec<Folder>, shares: Vec<Share>, received: Vec<Received>) {
         let first = !self.loaded;
         self.loaded = true;
         self.folders = folders;
         self.shares = shares;
+        self.follow_received(received);
         // Keep showing what has been typed but not yet written.
         let mine: Vec<Note> = self
             .open
@@ -421,9 +497,71 @@ impl PadCraft {
                 None if !open.unsaved() => self.open = None,
                 _ => {}
             }
-        } else if first && let Some(id) = self.visible().first().cloned() {
+        } else if first
+            && self.theirs.is_none()
+            && let Some(id) = self.visible().first().cloned()
+        {
             self.select(&id);
         }
+    }
+
+    fn add_shared(&mut self, url: String) {
+        if let Some(guest) = &self.guest {
+            let _ = guest.ask.send(guest::Ask::Add(url));
+            self.status = "Asking for the note…".into();
+        }
+    }
+
+    /// Stores typing in a shared note, to be sent to its owner.
+    fn save_theirs(&mut self) {
+        let Some(theirs) = &mut self.theirs else { return };
+        if theirs.changed.take().is_none() {
+            return;
+        }
+        let (id, base, body) = (theirs.id.clone(), std::mem::replace(&mut theirs.base, theirs.text.clone()), theirs.text.clone());
+        let change = move |n: &mut Received| match &mut n.pending {
+            Some(p) => p.body.clone_from(&body),
+            None if base != body => {
+                n.pending = Some(Pending {
+                    base: base.clone(),
+                    body: body.clone(),
+                });
+            }
+            None => {}
+        };
+        if let Some(note) = self.received.iter_mut().find(|n| n.id == id) {
+            change(note);
+        }
+        let ask = self.guest.as_ref().map(|g| g.ask.clone());
+        self.job("Not saved", move |l| {
+            l.update_received(&id, change)?;
+            if let Some(ask) = ask {
+                let _ = ask.send(guest::Ask::Now);
+            }
+            Ok(())
+        });
+    }
+
+    fn select_theirs(&mut self, id: &str) {
+        if self.theirs.as_ref().is_some_and(|t| t.id == id) {
+            return;
+        }
+        let Some(note) = self.received.iter().find(|n| n.id == id) else { return };
+        let text = note.text().to_string();
+        self.close();
+        self.theirs = Some(Theirs {
+            id: id.into(),
+            base: text.clone(),
+            text,
+            changed: None,
+        });
+    }
+
+    fn remove_theirs(&mut self, id: &str) {
+        self.theirs = None;
+        self.received.retain(|n| n.id != id);
+        let id = id.to_string();
+        self.job("Not removed", move |l| l.remove_received(&id));
     }
 
     /// Writes everything and waits for it. False if something could not be written in time.
@@ -446,6 +584,8 @@ impl PadCraft {
 
     /// Leaves the open note, dropping one that was created and left empty.
     fn close(&mut self) {
+        self.save_theirs();
+        self.theirs = None;
         let Some(mut open) = self.open.take() else { return };
         if open.fresh && !open.base.is_locked() && open.text.trim().is_empty() {
             let id = open.base.id.clone();
@@ -660,6 +800,10 @@ impl PadCraft {
             self.notes.clear();
             self.folders.clear();
             self.shares.clear();
+            self.received.clear();
+            self.online.clear();
+            self.guest = None;
+            self.wanted = None;
             self.view = View::All;
             self.thumbs.clear();
         }
@@ -695,7 +839,7 @@ impl PadCraft {
         ui.add_space(4.0);
         let live = |n: &&Note| n.meta.trashed.is_none();
         let mut view = None;
-        let count = self.notes.iter().filter(live).count();
+        let count = self.notes.iter().filter(live).count() + self.received.len();
         if ui.selectable_label(self.view == View::All, format!("All Notes  ({count})")).clicked() {
             view = Some(View::All);
         }
@@ -790,6 +934,9 @@ impl PadCraft {
             if ui.button("New note").on_hover_text("Ctrl+N").clicked() {
                 self.new_note();
             }
+            if ui.button("Add shared…").on_hover_text("Add a note someone shared with you").clicked() {
+                self.dialog = Some(Dialog::AddShared { link: String::new() });
+            }
             let before = self.config.sort.clone();
             let sort = egui::ComboBox::from_id_salt("sort")
                 .selected_text(match before.as_str() {
@@ -825,47 +972,170 @@ impl PadCraft {
             }
         }
         ui.separator();
+        // Yours and theirs in one list. Shared notes belong to no folder, so only All shows them.
+        let mut entries: Vec<Entry> = ids
+            .iter()
+            .filter_map(|id| self.notes.iter().find(|n| n.id == *id))
+            .map(|n| Entry {
+                id: n.id.clone(),
+                theirs: false,
+                pinned: n.meta.pinned,
+                title: if n.is_sync_copy() { format!("{} (sync copy)", n.title()) } else { n.title() },
+                preview: n.preview(),
+                created: n.meta.created,
+                modified: n.meta.modified,
+                mark: self.shared_mark(&n.id),
+            })
+            .collect();
+        if self.view == View::All {
+            let words: Vec<String> = self.search.split_whitespace().map(str::to_lowercase).collect();
+            for n in &self.received {
+                let hay = n.text().to_lowercase();
+                if !words.iter().all(|w| hay.contains(w)) {
+                    continue;
+                }
+                let from = if n.from.is_empty() { "someone" } else { &n.from };
+                let access = if n.write { "can edit" } else { "read only" };
+                let away = if self.online.get(&n.id) == Some(&false) { " · offline" } else { "" };
+                entries.push(Entry {
+                    id: n.id.clone(),
+                    theirs: true,
+                    pinned: false,
+                    title: markdown::title(n.text()),
+                    preview: markdown::preview(n.text()),
+                    created: n.added,
+                    modified: n.modified,
+                    mark: Some(format!("« From {from} · {access}{away}")),
+                });
+            }
+            match self.config.sort.as_str() {
+                "title" => entries.sort_by_cached_key(|e| e.title.to_lowercase()),
+                "created" => entries.sort_by_key(|e| std::cmp::Reverse(e.created)),
+                _ => entries.sort_by_key(|e| std::cmp::Reverse(e.modified)),
+            }
+            entries.sort_by_key(|e| !e.pinned);
+        }
         let mut pick = None;
         let mut section = String::new();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if ids.is_empty() {
+            if entries.is_empty() {
                 ui.label("No notes");
             }
-            for id in &ids {
-                let Some(note) = self.notes.iter().find(|n| n.id == *id) else { continue };
-                let heading = if note.meta.pinned {
+            for entry in &entries {
+                let heading = if entry.pinned {
                     "Pinned".to_string()
                 } else if self.config.sort == "title" {
                     "Notes".to_string()
                 } else {
-                    age(if self.config.sort == "created" {
-                        note.meta.created
-                    } else {
-                        note.meta.modified
-                    })
+                    age(if self.config.sort == "created" { entry.created } else { entry.modified })
                 };
                 if heading != section {
                     ui.add_space(6.0);
                     ui.small(RichText::new(&heading).strong());
                     section = heading;
                 }
-                let selected = self.open.as_ref().is_some_and(|o| o.base.id == *id);
-                let mut title = note.title();
-                if note.is_sync_copy() {
-                    title = format!("{title} (sync copy)");
-                }
-                let second = format!("{}  {}", date(note.meta.modified), note.preview());
-                if row(ui, selected, &title, &second).clicked() {
-                    pick = Some(id.clone());
+                let selected = if entry.theirs {
+                    self.theirs.as_ref().is_some_and(|t| t.id == entry.id)
+                } else {
+                    self.open.as_ref().is_some_and(|o| o.base.id == entry.id)
+                };
+                let second = format!("{}  {}", date(entry.modified), entry.preview);
+                if row(ui, selected, &entry.title, &second, entry.mark.as_deref()).clicked() {
+                    pick = Some((entry.id.clone(), entry.theirs));
                 }
             }
         });
-        if let Some(id) = pick {
-            self.select(&id);
+        match pick {
+            Some((id, true)) => self.select_theirs(&id),
+            Some((id, false)) => self.select(&id),
+            None => {}
         }
     }
 
+    /// How one of your notes is shared, if it is.
+    fn shared_mark(&self, id: &str) -> Option<String> {
+        let links: Vec<&Share> = self.shares.iter().filter(|s| s.note == id && !s.expired()).collect();
+        if links.is_empty() {
+            return None;
+        }
+        let mut names: Vec<&str> = links.iter().map(|s| s.label.as_str()).filter(|l| !l.is_empty()).collect();
+        names.dedup();
+        let with = if names.is_empty() {
+            String::new()
+        } else {
+            format!(" with {}", names.join(", "))
+        };
+        let access = if links.iter().any(|s| s.write) { "can edit" } else { "read only" };
+        Some(format!("» Shared{with} · {access}"))
+    }
+
+    fn their_editor(&mut self, ui: &mut Ui) {
+        let Some(theirs) = &mut self.theirs else { return };
+        let Some(note) = self.received.iter().find(|n| n.id == theirs.id) else {
+            return;
+        };
+        let online = self.online.get(&theirs.id).copied();
+        // Offline typing is kept on disk and sent when the owner answers again.
+        let editable = note.write;
+        let from = if note.from.is_empty() { "someone" } else { &note.from };
+        let state = match (online, note.write) {
+            (None, true) => "connecting…, you can edit",
+            (None, false) => "connecting…",
+            (Some(false), true) => "offline: your changes will be sent when it is back",
+            (Some(false), false) => "offline: showing the last copy",
+            (Some(true), true) => "you can edit",
+            (Some(true), false) => "read only",
+        };
+        let waiting = note.pending.is_some() || theirs.changed.is_some();
+        let attached = theirs.text.contains("](attachments/");
+        let (id, url) = (theirs.id.clone(), note.url.clone());
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("« Shared by {from} · {state}"));
+            if waiting {
+                ui.small(if online == Some(false) { "Changes waiting to be sent" } else { "Sending…" });
+            }
+            if attached && ui.link("Attachments: open in browser").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+            }
+            remove = ui.button("Remove from my list").clicked();
+        });
+        ui.separator();
+        if remove {
+            self.remove_theirs(&id);
+            return;
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let dark = ui.visuals().dark_mode;
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+                let mut job = editor::layout(text.as_str(), dark);
+                job.wrap.max_width = width;
+                ui.painter().layout_job(job)
+            };
+            let editor_id = egui::Id::unique(("shared", &id));
+            let mut fixed = theirs.text.as_str();
+            let buffer: &mut dyn egui::TextBuffer = if editable { &mut theirs.text } else { &mut fixed };
+            let response = ui.add(
+                egui::TextEdit::multiline(buffer)
+                    .id(editor_id)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(24)
+                    .lock_focus(true)
+                    .layouter(&mut layouter),
+            );
+            edit_menu(&response);
+            if response.changed() && editable {
+                theirs.changed = Some(Instant::now());
+            }
+        });
+    }
+
     fn editor(&mut self, ui: &mut Ui) {
+        if self.theirs.is_some() {
+            self.their_editor(ui);
+            return;
+        }
         let Some(open) = &self.open else {
             ui.centered_and_justified(|ui| ui.label("Select a note, or press Ctrl+N for a new one."));
             return;
@@ -1198,10 +1468,32 @@ fn named(response: &egui::Response, name: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
 }
 
-/// One entry in the note list: the title over a quieter second line, both cut to fit.
-fn row(ui: &mut Ui, selected: bool, title: &str, second: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, format!("{title}, {second}")));
+/// A line of the note list, yours or shared with you.
+struct Entry {
+    id: String,
+    theirs: bool,
+    pinned: bool,
+    title: String,
+    preview: String,
+    created: i64,
+    modified: i64,
+    /// Set for a shared note, either way round.
+    mark: Option<String>,
+}
+
+/// One entry in the note list: the title over a quieter second line, both cut to fit, and a
+/// third line for a shared note.
+fn row(ui: &mut Ui, selected: bool, title: &str, second: &str, mark: Option<&str>) -> egui::Response {
+    let height = if mark.is_some() { 61.0 } else { 44.0 };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::ListBoxOption,
+            true,
+            selected,
+            format!("{title}, {second}{}", mark.map(|m| format!(", {m}")).unwrap_or_default()),
+        )
+    });
     let visuals = ui.visuals();
     if selected {
         ui.painter().rect_filled(rect, 6.0, visuals.selection.bg_fill);
@@ -1210,7 +1502,8 @@ fn row(ui: &mut Ui, selected: bool, title: &str, second: &str) -> egui::Response
     }
     let strong = visuals.strong_text_color();
     let quiet = if selected { visuals.text_color() } else { visuals.weak_text_color() };
-    for (text, size, color, y) in [(title, 14.5, strong, 5.0), (second, 12.0, quiet, 24.0)] {
+    let third = mark.map(|m| (m, 12.0, quiet, 41.0));
+    for (text, size, color, y) in [(title, 14.5, strong, 5.0), (second, 12.0, quiet, 24.0)].into_iter().chain(third) {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), egui::FontId::proportional(size), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
         let galley = ui.painter().layout_job(job);

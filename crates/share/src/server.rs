@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use padcraft_core::{Library, Note, SaveOutcome, share::Share};
+use padcraft_core::share::{Lookup, Share};
+use padcraft_core::{Library, Note, SaveOutcome};
 
 use crate::page::{document, escape, markdown};
 use crate::{Request, Response};
@@ -159,10 +160,58 @@ fn gone() -> Response {
     message(404, "Not available", "This link does not exist, has expired, or was turned off.")
 }
 
-fn lookup(library: &Library, token: &str) -> Option<(Share, Note)> {
-    let share = library.share(token)?;
-    let note = library.read(&share.note).ok()?;
-    (!note.is_locked() && note.meta.trashed.is_none()).then_some((share, note))
+fn json(status: u16, value: &serde_json::Value) -> Response {
+    Response {
+        status,
+        content_type: "application/json",
+        headers: Vec::new(),
+        body: value.to_string().into_bytes(),
+    }
+}
+
+/// What PadCraft itself asks, for a note someone added to their list: GET reads, POST
+/// `{"base","body"}` saves.
+fn api(library: &Library, token: &str, request: &Request) -> Response {
+    let (share, note) = match library.lookup_share(token) {
+        Lookup::Found(found) => *found,
+        Lookup::Gone => return json(410, &serde_json::json!({"padcraft": 1, "gone": true})),
+        Lookup::Unavailable => return json(503, &serde_json::json!({"padcraft": 1})),
+    };
+    let reply = |body: &str, outcome: &str| {
+        json(
+            200,
+            &serde_json::json!({"padcraft": 1, "from": share.from, "write": share.write, "body": body, "outcome": outcome}),
+        )
+    };
+    match request.method.as_str() {
+        "GET" => reply(&note.body, "read"),
+        "POST" if share.write => {
+            let sent: Option<serde_json::Value> = serde_json::from_slice(&request.body).ok();
+            let field = |name: &str| sent.as_ref()?.get(name)?.as_str().map(|s| s.replace("\r\n", "\n"));
+            let (Some(base_text), Some(text)) = (field("base"), field("body")) else {
+                return json(400, &serde_json::json!({"padcraft": 1}));
+            };
+            if text.len() > MAX_NOTE {
+                return json(413, &serde_json::json!({"padcraft": 1}));
+            }
+            match store(library, &note, base_text, text) {
+                Ok(SaveOutcome::Saved(n)) => reply(&n.body, "saved"),
+                Ok(SaveOutcome::Merged(n)) => reply(&n.body, "merged"),
+                Ok(SaveOutcome::Conflict { current, .. }) => reply(&current.body, "conflict"),
+                Err(_) => json(503, &serde_json::json!({"padcraft": 1})),
+            }
+        }
+        _ => json(403, &serde_json::json!({"padcraft": 1})),
+    }
+}
+
+/// An outsider's change to a note.
+fn store(library: &Library, note: &Note, base: String, text: String) -> padcraft_core::Result<SaveOutcome> {
+    // The owner can always get back what was there before.
+    library.keep_history(note)?;
+    let base = Note { body: base, ..note.clone() };
+    let new = Note { body: text, ..note.clone() };
+    library.save(&base, &new)
 }
 
 /// Answers one request. Routes: `/s/<token>` (read; POST saves), `/s/<token>/edit`,
@@ -172,10 +221,17 @@ pub fn handle(library: &Library, request: &Request) -> Response {
     if parts.next() != Some("s") {
         return gone();
     }
-    let Some((share, note)) = parts.next().and_then(|t| lookup(library, t)) else {
+    let Some(token) = parts.next() else {
         return gone();
     };
     let rest = (parts.next(), parts.next());
+    if rest == (Some("api"), None) {
+        return api(library, token, request);
+    }
+    let Lookup::Found(found) = library.lookup_share(token) else {
+        return gone();
+    };
+    let (share, note) = *found;
     match (request.method.as_str(), rest) {
         ("GET", (None | Some(""), None)) => view(&share, &note, ""),
         ("GET", (Some("edit"), None)) if share.write => edit(&share, &note.body, &note.body, ""),
@@ -234,19 +290,7 @@ fn save(library: &Library, share: &Share, note: &Note, form: &[u8]) -> Response 
     if text.len() > MAX_NOTE {
         return message(413, "Not saved", "The note is too long.");
     }
-    let base = Note {
-        body: base_text,
-        ..note.clone()
-    };
-    let new = Note {
-        body: text.clone(),
-        ..note.clone()
-    };
-    // The owner can always get back what was there before an outsider's change.
-    if library.keep_history(note).is_err() {
-        return message(500, "Not saved", "The note could not be saved. Copy your text and try later.");
-    }
-    match library.save(&base, &new) {
+    match store(library, note, base_text, text.clone()) {
         Ok(SaveOutcome::Saved(n)) => view(share, &n, "Saved."),
         Ok(SaveOutcome::Merged(n)) => view(share, &n, "Saved, and combined with changes made while you were editing."),
         Ok(SaveOutcome::Conflict { current, .. }) => edit(

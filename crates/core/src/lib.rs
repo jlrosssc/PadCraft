@@ -6,6 +6,7 @@ pub mod library;
 pub mod lock;
 pub mod markdown;
 pub mod note;
+pub mod received;
 pub mod share;
 
 pub use library::{Library, SaveOutcome};

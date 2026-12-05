@@ -11,6 +11,9 @@ workspace = true
 [dependencies]
 padcraft-core = { workspace = true }
 pulldown-cmark = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = "3"
 
 [[test]]
 name = "it"

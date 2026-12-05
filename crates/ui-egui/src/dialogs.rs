@@ -9,6 +9,7 @@ pub enum Dialog {
     Settings { draft: Config, copy_notes: bool },
     Share { note: String, write: bool, label: String, days: u32 },
     Folder { id: Option<String>, name: String },
+    AddShared { link: String },
     Lock { password: String, again: String },
     ConfirmPurge(Vec<String>),
     ConfirmDeleteFolder(String),
@@ -68,6 +69,9 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.label("Port");
                     ui.add(egui::DragValue::new(&mut draft.share_port).range(1024..=65535));
                 });
+                ui.label("Your name, as people you share with see it");
+                let name = ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text(Config::default().display_name()).desired_width(440.0));
+                edit_menu(&name);
                 ui.label("Public address (optional)");
                 let address = ui.add(egui::TextEdit::singleline(&mut draft.public_url).hint_text("https://my-computer.example.ts.net").desired_width(440.0));
                 edit_menu(&address);
@@ -148,6 +152,25 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.label(&app.status);
                 }
                 keep = !ui.button("Done").clicked();
+            }
+            Dialog::AddShared { link } => {
+                ui.heading("Add a note shared with you");
+                ui.label("Paste the link you were sent. The note appears in your list until the owner turns the link off.");
+                let field = ui.add(egui::TextEdit::singleline(link).hint_text("https://…/s/…").desired_width(440.0));
+                edit_menu(&field);
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let valid = padcraft_share::client::parse_link(link);
+                if !link.trim().is_empty() && valid.is_none() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "That is not a PadCraft share link.");
+                }
+                let (ok, cancel) = buttons(ui, "Add");
+                if (ok || enter)
+                    && let Some(url) = valid
+                {
+                    app.add_shared(url);
+                    keep = false;
+                }
+                keep &= !cancel;
             }
             Dialog::Folder { id, name } => {
                 ui.heading(if id.is_some() { "Rename folder" } else { "New folder" });

@@ -203,3 +203,57 @@ fn the_right_click_menu_pastes_copies_and_cuts() {
     let bodies: Vec<String> = lib.notes().unwrap().0.into_iter().map(|n| n.body).collect();
     assert!(bodies.iter().all(String::is_empty), "{bodies:?}");
 }
+
+/// Steps the window until `done`, for work that waits on the shared-note thread.
+fn wait(h: &mut Harness<'static, Option<PadCraft>>, what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(40);
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    settle(h);
+}
+
+#[test]
+fn a_shared_note_edited_offline_reaches_its_owner_and_revoking_removes_it() {
+    let owner = library();
+    let n = owner.create("Plans\nfrom owner", None).unwrap();
+    let token = owner.create_share(&n.id, true, "", None).unwrap().token;
+    let server = padcraft_share::start(owner.clone(), "127.0.0.1:0").unwrap();
+    let address = server.addr.to_string();
+    let url = format!("http://{address}/s/{token}");
+    let guest = library();
+    guest.add_received(&url, "Joe", true, "Plans\nfrom owner").unwrap();
+    drop(server);
+
+    // The owner is away: the guest still types, and it is kept.
+    let mut h = app(&guest);
+    h.get_by_label_contains("From Joe").click();
+    h.run_steps(3);
+    wait(&mut h, "offline mark", || true);
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "Plans\nfrom guest");
+    wait(&mut h, "edit kept", || guest.received()[0].pending.is_some());
+
+    let _server = padcraft_share::start(owner.clone(), &address).unwrap();
+    wait(&mut h, "sent", || owner.read(&n.id).unwrap().body == "Plans\nfrom guest");
+    wait(&mut h, "cleared", || guest.received()[0].pending.is_none());
+
+    owner.revoke_share(&token).unwrap();
+    wait(&mut h, "removed", || guest.received().is_empty());
+    assert!(h.query_by_label_contains("From Joe").is_none());
+}
+
+#[test]
+fn your_shared_notes_are_marked_in_the_list() {
+    let lib = library();
+    let n = lib.create("Roadmap", None).unwrap();
+    lib.create("Diary", None).unwrap();
+    lib.create_share(&n.id, true, "Bob", None).unwrap();
+    let h = app(&lib);
+    h.get_by_label_contains("» Shared with Bob · can edit");
+    assert!(h.query_all_by_label_contains("» Shared").count() == 1);
+}

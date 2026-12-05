@@ -1,0 +1,151 @@
+//! Keeps notes shared with you up to date, on a thread of its own: the other computer may be
+//! slow or away, and neither the window nor the notes folder should wait for it.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+use egui::Context;
+use padcraft_core::Library;
+use padcraft_core::markdown;
+use padcraft_core::received::Received;
+use padcraft_share::client::{self, Failure, Remote};
+
+const POLL: Duration = Duration::from_secs(5);
+
+pub enum Ask {
+    Add(String),
+    Now,
+}
+
+pub enum News {
+    Added(String),
+    Online(String, bool),
+    /// Something on disk changed.
+    Changed,
+    Message(String),
+}
+
+pub struct Guest {
+    pub ask: Sender<Ask>,
+    pub news: Receiver<News>,
+}
+
+impl Guest {
+    pub fn start(ctx: &Context, library: Library) -> Guest {
+        let (ask, asks) = channel();
+        let (tell, news) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let say = |n: News| {
+                let _ = tell.send(n);
+                ctx.request_repaint();
+            };
+            let mut online = HashMap::new();
+            let mut next = Some(Ask::Now);
+            loop {
+                if let Some(Ask::Add(url)) = next {
+                    add(&library, &url, &say);
+                }
+                for note in library.received() {
+                    let up = sync(&library, &note, &say);
+                    if online.insert(note.id.clone(), up) != Some(up) {
+                        say(News::Online(note.id, up));
+                    }
+                }
+                next = match asks.recv_timeout(POLL) {
+                    Ok(a) => Some(a),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+            }
+        });
+        Guest { ask, news }
+    }
+}
+
+fn add(library: &Library, url: &str, say: &impl Fn(News)) {
+    if let Some(known) = library.received().into_iter().find(|n| n.url == url) {
+        say(News::Added(known.id));
+        return;
+    }
+    let said = match client::fetch(url) {
+        Ok(r) => match library.add_received(url, &r.from, r.write, &r.body) {
+            Ok(note) => {
+                say(News::Changed);
+                say(News::Added(note.id));
+                return;
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(Failure::Gone | Failure::ReadOnly) => "that link has expired or was turned off".into(),
+        Err(Failure::Offline(why)) => {
+            format!("the owner's computer did not answer. Check that PadCraft is open there with sharing on, and is up to date ({why})")
+        }
+    };
+    say(News::Message(format!("Shared note not added: {said}")));
+}
+
+/// Brings one note up to date. False if the other computer did not answer.
+fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
+    let title = markdown::title(note.text());
+    let result = match &note.pending {
+        Some(p) => client::push(&note.url, &p.base, &p.body),
+        None => client::fetch(&note.url),
+    };
+    match result {
+        Ok(remote) => {
+            if remote.outcome == "conflict" {
+                say(News::Message(format!(
+                    "\u{201c}{title}\u{201d} was changed by someone else too. The owner has your version as a conflicted copy."
+                )));
+            }
+            take(library, note, remote, say);
+            true
+        }
+        Err(Failure::Gone) => {
+            if library.remove_received(&note.id).is_ok() {
+                say(News::Changed);
+                say(News::Message(format!("\u{201c}{title}\u{201d} is no longer shared with you")));
+            }
+            true
+        }
+        Err(Failure::ReadOnly) => {
+            let _ = library.update_received(&note.id, |n| {
+                n.write = false;
+                n.pending = None;
+            });
+            say(News::Changed);
+            say(News::Message(format!(
+                "\u{201c}{title}\u{201d} is now read only; your last change was not accepted"
+            )));
+            true
+        }
+        Err(Failure::Offline(_)) => false,
+    }
+}
+
+fn take(library: &Library, asked: &Received, remote: Remote, say: &impl Fn(News)) {
+    let mut changed = false;
+    let _ = library.update_received(&asked.id, |n| {
+        let before = n.clone();
+        if let Some(sent) = &asked.pending {
+            match &mut n.pending {
+                Some(now) if now.body == sent.body => n.pending = None,
+                // Typing went on while this was on its way.
+                Some(now) => now.base.clone_from(&sent.body),
+                None => {}
+            }
+        }
+        if n.body != remote.body {
+            n.modified = padcraft_core::now_ms();
+            n.body = remote.body;
+        }
+        n.write = remote.write;
+        n.from = remote.from;
+        changed = *n != before;
+    });
+    if changed {
+        say(News::Changed);
+    }
+}

@@ -2056,6 +2056,9 @@ version = "0.1.5"
 dependencies = [
  "padcraft-core",
  "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

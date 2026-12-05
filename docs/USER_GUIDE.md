@@ -113,7 +113,9 @@ If two computers change the same note, changes to different lines are combined. 
 
 ## Sharing a note with someone else
 
-The other person needs only a web browser, not an account.
+The other person needs only a web browser, not an account. If they have PadCraft, they can also add the note to their own list (below).
+
+**Encryption:** PadCraft does not encrypt the connection itself. A plain `http://` link on an ordinary network can be sniffed: the text, and the link, can be read. Use a Tailscale address or Funnel (`https://`).
 
 **How it works:** your computer serves the note. The link works only while that computer is on, awake, and running PadCraft with sharing on.
 
@@ -152,6 +154,23 @@ Test it first: open the link on a phone with Wi-Fi off (for internet sharing).
 ### What the other person sees
 
 A web page with the note. With read and write, they click **Edit**, change the text and press **Save**. If you both changed the same lines, they are asked before replacing yours, and their text is set aside for you as a conflicted copy.
+
+### Adding a shared note to PadCraft
+
+The other person presses **Add shared…** and pastes the link. The note appears in their list under **All Notes**, together with their own.
+
+| Mark in the list | Meaning |
+|---|---|
+| none | Private |
+| » Shared | Yours, with a link turned on |
+| « From … | Shared with you |
+
+- Your name comes from **Settings…**; empty means your computer account name.
+- While your computer cannot be reached, they see the last copy, marked *offline*. With write access they can keep editing; the changes are sent when you are back. If you both changed the same lines, yours stays and theirs is saved on your side as a conflicted copy.
+- Turning the link off, or deleting or locking the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
+- Attachments are not copied; they open in the browser.
+- Their copy is kept unencrypted in the `received` folder of their notes folder.
+- Both of you need version 0.1.6 or later.
 
 ### Stop sharing
 
