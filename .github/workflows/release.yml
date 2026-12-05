@@ -23,7 +23,7 @@ jobs:
           cargo build --release --locked
           d=padcraft-${GITHUB_REF_NAME#v}-${{ matrix.name }}
           mkdir -p dist/$d
-          cp target/release/padcraft target/release/padcraft-cli README.md LICENSE-* dist/$d/
+          cp target/release/padcraft target/release/padcraft-cli README.md LICENSE dist/$d/
           cp -R assets/app-icon/hicolor packaging/linux/*.desktop dist/$d/
           tar -C dist -czf dist/$d.tar.gz $d
       - if: runner.os == 'macOS'
@@ -59,7 +59,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist/PadCraft
-          cp target/release/padcraft.exe target/release/padcraft-cli.exe README.md LICENSE-* dist/PadCraft/
+          cp target/release/padcraft.exe target/release/padcraft-cli.exe README.md LICENSE dist/PadCraft/
           cd dist && 7z a padcraft-${GITHUB_REF_NAME#v}-${{ matrix.name }}.zip PadCraft
       - shell: bash
         env:

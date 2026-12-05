@@ -4,7 +4,7 @@
   <name>PadCraft</name>
   <summary>Notes in your own folder, synced by your own cloud</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT OR Apache-2.0</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <developer id="io.github.jlrosssc"><name>PadCraft contributors</name></developer>
   <description><p>Folders, pinned notes, checklists, tags, attachments, locked notes, sync through any cloud folder, and share links for people outside your account.</p></description>
   <launchable type="desktop-id">io.github.jlrosssc.padcraft.desktop</launchable>

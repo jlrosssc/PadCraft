@@ -97,4 +97,6 @@ Tests: `cargo test --workspace`.
 
 ## Licence
 
-MIT or Apache-2.0, at your choice.
+PadCraft is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. It comes with no warranty. Copyright (C) 2026 PadCraft contributors.
+
+Versions up to 0.1.8 were released under MIT or Apache-2.0, and those copies keep those terms. Libraries and fonts built into PadCraft keep their own licences.
