@@ -383,7 +383,7 @@ fn a_guest_gets_files_and_adds_one_that_reaches_the_owner() {
     let added = guest.add_received(&url, "Joe", true, &owner.read(&n.id).unwrap().body).unwrap();
     let mut h = app(&guest);
     wait(&mut h, "file fetched", || guest.received_attachment(&added.id, "map.txt").is_some());
-    h.get_by_label_contains("From Joe").click();
+    h.get_by_label_contains("· can edit").click();
     h.run_steps(3);
     wait(&mut h, "note id known", || guest.received()[0].note == n.id);
     h.get_by_label("Attach…");
