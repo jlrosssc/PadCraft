@@ -70,3 +70,17 @@ pub fn open(key: &[u8; 32], context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
         .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: context })
         .ok()
 }
+
+/// Sealed so that only the holder of `recipient`'s private key can open it, not even the sender:
+/// a one-time public key followed by the sealed text.
+pub fn seal_for(recipient: &[u8; 32], context: &[u8], text: &[u8]) -> Result<Vec<u8>> {
+    let once = crate::seal::unhex32(&crate::random_hex(32)?).ok_or_else(|| Error::Invalid("no key".into()))?;
+    let key = session("snapshot", &once, recipient).ok_or_else(|| Error::Invalid("bad public key".into()))?;
+    Ok([public_key(&once).as_slice(), &seal(&key, context, text)?].concat())
+}
+
+pub fn open_for(mine: &[u8; 32], context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+    let (once, sealed) = message.split_at_checked(32)?;
+    let key = session("snapshot", mine, &once.try_into().ok()?)?;
+    open(&key, context, sealed)
+}

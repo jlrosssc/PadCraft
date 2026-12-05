@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::lock::{self, LockInfo};
 use crate::note::safe_name;
 use crate::{Error, Library, Result, now_ms, random_hex};
 
@@ -29,6 +30,20 @@ pub struct Received {
     pub added: i64,
     pub modified: i64,
     pub pending: Option<Pending>,
+    /// Nothing received yet: the owner had it locked when you added it.
+    pub waiting: bool,
+    /// Your own password on your copy. `body` and `pending` are then kept only in `secret`.
+    pub lock: Option<LockInfo>,
+    pub secret: String,
+    /// Locked, and not unlocked here: `body` and `pending` are empty.
+    #[serde(skip)]
+    pub concealed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Secret {
+    body: String,
+    pending: Option<Pending>,
 }
 
 impl Received {
@@ -36,9 +51,80 @@ impl Received {
     pub fn text(&self) -> &str {
         self.pending.as_ref().map_or(&self.body, |p| &p.body)
     }
+
+    pub fn title(&self) -> String {
+        match &self.lock {
+            Some(lock) => lock.title.clone(),
+            None if self.waiting => "Shared note".into(),
+            None => crate::markdown::title(self.text()),
+        }
+    }
+
+    /// Fills in a locked copy's text.
+    pub fn reveal(&mut self, password: &str) -> Result<()> {
+        let Some(info) = &self.lock else { return Ok(()) };
+        let plain = lock::decrypt(password, info, &self.secret)?;
+        let secret: Secret = serde_json::from_str(&plain).map_err(|e| Error::Invalid(e.to_string()))?;
+        self.body = secret.body;
+        self.pending = secret.pending;
+        self.concealed = false;
+        Ok(())
+    }
+
+    /// Moves a locked copy's text back into `secret`.
+    fn conceal(&mut self, password: &str) -> Result<()> {
+        let secret = Secret {
+            body: std::mem::take(&mut self.body),
+            pending: self.pending.take(),
+        };
+        let title = crate::markdown::title(secret.pending.as_ref().map_or(&secret.body, |p| &p.body));
+        let plain = serde_json::to_string(&secret).map_err(|e| Error::Invalid(e.to_string()))?;
+        let (info, sealed) = lock::encrypt(password, &title, &plain)?;
+        self.lock = Some(info);
+        self.secret = sealed;
+        Ok(())
+    }
+}
+
+fn key(id: &str) -> String {
+    format!("received:{id}")
 }
 
 impl Library {
+    pub fn set_received_unlocked(&self, id: &str, password: Option<&str>) {
+        self.set_unlocked(&key(id), password);
+    }
+
+    fn reveal_if_unlocked(&self, note: &mut Received) {
+        if note.lock.is_some() {
+            note.concealed = self.password(&key(&note.id)).is_none_or(|p| note.reveal(&p).is_err());
+        }
+    }
+
+    /// Puts your own password on your copy of a shared note.
+    pub fn lock_received(&self, id: &str, password: &str) -> Result<()> {
+        let _guard = self.guard()?;
+        let mut note = self.read_received(id)?;
+        if note.lock.is_some() || note.waiting {
+            return Err(Error::Invalid("that note cannot be locked now".into()));
+        }
+        note.conceal(password)?;
+        self.write_received(&note)
+    }
+
+    /// Takes the lock off again. It must be unlocked.
+    pub fn unlock_received_for_good(&self, id: &str) -> Result<()> {
+        let _guard = self.guard()?;
+        let mut note = self.read_received(id)?;
+        self.reveal_if_unlocked(&mut note);
+        if note.concealed {
+            return Err(Error::WrongPassword);
+        }
+        note.lock = None;
+        note.secret.clear();
+        self.write_received(&note)
+    }
+
     /// Who you are to the owners of links you add: one key for this notes folder, so all the
     /// computers that sync it count as the same guest.
     pub fn identity(&self) -> Result<[u8; 32]> {
@@ -82,6 +168,10 @@ impl Library {
         let mut out: Vec<Received> = dir
             .flatten()
             .filter_map(|e| self.read_received(e.file_name().to_str()?.strip_suffix(".json")?).ok())
+            .map(|mut n| {
+                self.reveal_if_unlocked(&mut n);
+                n
+            })
             .collect();
         out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
         out
@@ -97,22 +187,33 @@ impl Library {
             body: body.into(),
             added: now,
             modified: now,
-            pending: None,
+            ..Received::default()
         };
         self.write_received(&note)?;
         Ok(note)
     }
 
-    /// Reads, changes and writes in one step. A removed note stays removed.
+    /// Reads, changes and writes in one step. A removed note stays removed. A locked copy that
+    /// is not unlocked keeps its text whatever `change` does to the empty fields.
     pub fn update_received(&self, id: &str, change: impl FnOnce(&mut Received)) -> Result<()> {
         let _guard = self.guard()?;
         let mut note = self.read_received(id)?;
+        self.reveal_if_unlocked(&mut note);
         let before = note.clone();
         change(&mut note);
-        if note != before {
-            self.write_received(&note)?;
+        if note == before {
+            return Ok(());
         }
-        Ok(())
+        if note.lock.is_some() {
+            if note.concealed {
+                note.body.clear();
+                note.pending = None;
+            } else {
+                let password = self.password(&key(id)).ok_or(Error::WrongPassword)?;
+                note.conceal(&password)?;
+            }
+        }
+        self.write_received(&note)
     }
 
     pub fn remove_received(&self, id: &str) -> Result<()> {

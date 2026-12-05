@@ -39,6 +39,12 @@ pub struct AppKey {
     pub claim: Option<String>,
     #[serde(default)]
     pub claimed_at: Option<i64>,
+    /// While the note is locked: its last text, sealed so only the guest can open it.
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    /// Which locked version the snapshot was made from.
+    #[serde(default)]
+    pub snapshot_of: Option<String>,
     /// Turned off. Kept so that the guest can be told, in a message it can trust.
     #[serde(default)]
     pub revoked: bool,
@@ -115,6 +121,8 @@ impl Library {
             private: crate::random_hex(32)?,
             claim: None,
             claimed_at: None,
+            snapshot: None,
+            snapshot_of: None,
             revoked: false,
         };
         self.new_share(note, write, label, days, Some(app))
@@ -131,7 +139,8 @@ impl Library {
 
     fn new_share(&self, note: &str, write: bool, label: &str, days: Option<u32>, app: Option<AppKey>) -> Result<Share> {
         let target = self.read(note)?;
-        if target.is_locked() {
+        // A web page would have to show the text without the password.
+        if target.is_locked() && app.is_none() {
             return Err(Error::Invalid("a locked note cannot be shared".into()));
         }
         if target.meta.trashed.is_some() {
@@ -214,6 +223,40 @@ impl Library {
         }
     }
 
+    /// For a locked note: leaves each guest who has added it a copy of the text that only they
+    /// can read, so your computer can hand it out without the password. Needs the password now.
+    pub fn publish_locked(&self, note: &str, password: &str) -> Result<()> {
+        let target = self.read(note)?;
+        let Some(info) = &target.meta.lock else { return Ok(()) };
+        let version = seal::share_id(&target.body);
+        let stale: Vec<Share> = self
+            .shares()
+            .into_iter()
+            .filter(|s| s.note == note)
+            .filter(|s| s.app.as_ref().is_some_and(|a| a.claim.is_some() && a.snapshot_of.as_ref() != Some(&version)))
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let text = crate::lock::decrypt(password, info, &target.body)?;
+        let _guard = self.guard()?;
+        for share in stale {
+            let Some(mut share) = self.read_share(&share.token, true) else { continue };
+            let id = seal::share_id(&share.token);
+            let Some(app) = &mut share.app else { continue };
+            let Some(guest) = app.claim.as_deref().and_then(seal::unhex32) else {
+                continue;
+            };
+            if app.revoked {
+                continue;
+            }
+            app.snapshot = Some(seal::hex(&seal::seal_for(&guest, id.as_bytes(), text.as_bytes())?));
+            app.snapshot_of = Some(version.clone());
+            self.write_share(&share)?;
+        }
+        Ok(())
+    }
+
     pub fn revoke_share(&self, token: &str) -> Result<()> {
         if !valid_token(token) {
             return Err(Error::NotFound);
@@ -223,6 +266,7 @@ impl Library {
             let mut share = self.read_share(token, true).ok_or(Error::NotFound)?;
             if let Some(app) = &mut share.app {
                 app.revoked = true;
+                app.snapshot = None;
             }
             return self.write_share(&share);
         }

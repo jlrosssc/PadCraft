@@ -67,8 +67,8 @@ Open a note, press **Share…**, choose *Can read* or *Can read and write*, opti
 - Pages run no scripts and load nothing from other sites. A link reaches one note and that note's own attachments.
 - Before an outsider's change is saved, the earlier text is kept in the library's `history/` folder.
 - Share records are files in your library, so anyone who can read the folder can read the links.
-- Locked notes cannot be shared, and locking a note turns its links off. Locking encrypts the text, not the title; notes with attachments cannot be locked. Your sync provider may keep older, unlocked versions of the file.
-- Unlocked notes are not encrypted on disk.
+- Locking a note turns its web links off; PadCraft links stay and show the last saved text. Locking encrypts the text, not the title; notes with attachments cannot be locked. Your sync provider may keep older, unlocked versions of the file.
+- Unlocked notes are not encrypted on disk. A guest can lock their own copy of a shared note.
 
 ## Command line and agents
 

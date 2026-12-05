@@ -24,6 +24,11 @@ pub enum Dialog {
     AddShared {
         link: String,
     },
+    LockShared {
+        id: String,
+        password: String,
+        again: String,
+    },
     Lock {
         password: String,
         again: String,
@@ -130,10 +135,15 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                     ui.small("Links work while PadCraft is open on this computer. Anyone who has a link gets its access.");
                 }
                 ui.separator();
+                let locked = app.notes.iter().any(|n| n.id == *note && n.is_locked());
+                *web &= !locked;
                 ui.horizontal(|ui| {
                     ui.selectable_value(web, false, "PadCraft (encrypted, one person)");
-                    ui.selectable_value(web, true, "Web browser");
+                    ui.add_enabled_ui(!locked, |ui| ui.selectable_value(web, true, "Web browser"));
                 });
+                if locked {
+                    ui.small("This note is locked: they see your last saved text. Their changes arrive while you have it unlocked.");
+                }
                 if *web {
                     ui.colored_label(ui.visuals().warn_fg_color, "Anyone with this link gets in, and over a plain http:// address it can be read on the network.");
                 } else {
@@ -184,6 +194,22 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
                 }
                 keep = !ui.button("Done").clicked();
             }
+            Dialog::LockShared { id, password, again } => {
+                ui.heading("Lock your copy");
+                ui.label("Your password, for this copy only; the owner never gets it. A forgotten password cannot be recovered. Nothing is received or sent while it is locked.");
+                ui.add(egui::TextEdit::singleline(password).password(true).hint_text("Password"));
+                ui.add(egui::TextEdit::singleline(again).password(true).hint_text("Password again"));
+                let matching = !password.is_empty() && password == again;
+                if !matching && !again.is_empty() {
+                    ui.label("The passwords do not match");
+                }
+                let (ok, cancel) = buttons(ui, "Lock");
+                if ok && matching {
+                    app.lock_theirs(id, password);
+                    keep = false;
+                }
+                keep &= !cancel;
+            }
             Dialog::AddShared { link } => {
                 ui.heading("Add a note shared with you");
                 ui.label("Paste the link you were sent. The note appears in your list until the owner turns the link off.");
@@ -219,7 +245,7 @@ pub fn show(app: &mut PadCraft, ctx: &Context) {
             }
             Dialog::Lock { password, again } => {
                 ui.heading("Lock this note");
-                ui.label("The text is encrypted with this password. There is no way to recover a forgotten password. The title stays visible, and share links stop working.");
+                ui.label("The text is encrypted with this password. There is no way to recover a forgotten password. The title stays visible. Web links stop working; PadCraft links keep showing your last saved text.");
                 ui.add(egui::TextEdit::singleline(password).password(true).hint_text("Password"));
                 ui.add(egui::TextEdit::singleline(again).password(true).hint_text("Password again"));
                 let (ok, cancel) = buttons(ui, "Lock");

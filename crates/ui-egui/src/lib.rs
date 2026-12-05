@@ -99,6 +99,8 @@ struct Theirs {
     /// The text before the unsaved typing.
     base: String,
     changed: Option<Instant>,
+    /// Set while your own lock on it is open.
+    password: Option<String>,
 }
 
 enum Thumb {
@@ -120,7 +122,7 @@ pub struct PadCraft {
     shares: Vec<Share>,
     received: Vec<Received>,
     /// Whether each shared note's owner answered last time. Absent: not asked yet.
-    online: HashMap<String, bool>,
+    online: HashMap<String, guest::Status>,
     guest: Option<guest::Guest>,
     theirs: Option<Theirs>,
     /// A shared note just added, to be opened once it is listed.
@@ -274,8 +276,14 @@ impl PadCraft {
         open.sending = Some(new.clone());
         self.remember(new.clone());
         let base = open.base.clone();
+        let password = open.password.clone();
         self.store.run(move |library, reply| {
             let result = library.save(&base, &new).map_err(|e| e.to_string());
+            if let Some(p) = &password
+                && result.is_ok()
+            {
+                publish(library, reply, &new.id, p);
+            }
             reply.send(Event::Saved {
                 sent: Box::new(new),
                 result: Box::new(result),
@@ -354,8 +362,8 @@ impl PadCraft {
                     self.wanted = Some(id);
                     reread = true;
                 }
-                guest::News::Online(id, up) => {
-                    self.online.insert(id, up);
+                guest::News::Online(id, status) => {
+                    self.online.insert(id, status);
                 }
                 guest::News::Changed => reread = true,
                 guest::News::Message(m) => self.status = m,
@@ -451,7 +459,9 @@ impl PadCraft {
         self.received = received;
         if let Some(theirs) = &mut self.theirs {
             match self.received.iter().find(|n| n.id == theirs.id) {
-                Some(note) if theirs.changed.is_none() && theirs.text != note.text() => {
+                Some(note)
+                    if theirs.changed.is_none() && theirs.text != note.text() && !note.concealed && (note.lock.is_none() || theirs.password.is_some()) =>
+                {
                     theirs.text = note.text().to_string();
                     theirs.base.clone_from(&theirs.text);
                 }
@@ -468,6 +478,7 @@ impl PadCraft {
             self.status.clear();
             self.select_theirs(&id);
         }
+        self.offer_unlocked();
     }
 
     fn snapshot(&mut self, notes: Vec<Note>, folders: Vec<Folder>, shares: Vec<Share>, received: Vec<Received>) {
@@ -503,6 +514,76 @@ impl PadCraft {
         {
             self.select(&id);
         }
+    }
+
+    /// The open note's password, if it is a locked note that is unlocked: lets the share server
+    /// use it, and leaves guests an up to date copy for when it is locked again.
+    fn offer_unlocked(&mut self) {
+        let Some(open) = &self.open else { return };
+        let Some(password) = open.password.clone() else { return };
+        let id = open.base.id.clone();
+        if let Some(library) = &self.library {
+            library.set_unlocked(&id, Some(&password));
+        }
+        if self.shares.iter().any(|s| s.note == id && s.app.is_some()) {
+            self.store.run(move |library, reply| publish(library, reply, &id, &password));
+        }
+    }
+
+    /// Locks again whatever is unlocked on screen, as far as anything outside the editor goes.
+    fn forget_unlocked(&mut self) {
+        if let Some(library) = &self.library
+            && let Some(open) = &self.open
+            && open.password.is_some()
+        {
+            library.set_unlocked(&open.base.id, None);
+        }
+        if let Some(theirs) = &self.theirs
+            && theirs.password.is_some()
+        {
+            let id = theirs.id.clone();
+            // After anything still to be written with it.
+            self.store.run(move |library, reply| {
+                library.set_received_unlocked(&id, None);
+                reply.send(Event::Received(library.received()));
+            });
+        }
+    }
+
+    fn unlock_theirs(&mut self) {
+        let Some(theirs) = &mut self.theirs else { return };
+        let password = std::mem::take(&mut self.unlock);
+        let Some(note) = self.received.iter_mut().find(|n| n.id == theirs.id) else {
+            return;
+        };
+        match note.reveal(&password) {
+            Ok(()) => {
+                theirs.text = note.text().to_string();
+                theirs.base.clone_from(&theirs.text);
+                if let Some(library) = &self.library {
+                    library.set_received_unlocked(&theirs.id, Some(&password));
+                }
+                theirs.password = Some(password);
+                self.status.clear();
+                if let Some(guest) = &self.guest {
+                    let _ = guest.ask.send(guest::Ask::Now);
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    fn lock_theirs(&mut self, id: &str, password: &str) {
+        self.save_theirs();
+        let (id, password) = (id.to_string(), password.to_string());
+        self.theirs = None;
+        self.wanted = Some(id.clone());
+        self.store.run(move |library, reply| {
+            if let Err(e) = library.lock_received(&id, &password) {
+                reply.send(Event::Message(format!("Not locked: {e}")));
+            }
+            reply.send(Event::Received(library.received()));
+        });
     }
 
     fn add_shared(&mut self, url: String) {
@@ -547,13 +628,16 @@ impl PadCraft {
             return;
         }
         let Some(note) = self.received.iter().find(|n| n.id == id) else { return };
-        let text = note.text().to_string();
+        // A locked copy shows nothing until its password is given again.
+        let text = if note.lock.is_some() { String::new() } else { note.text().to_string() };
         self.close();
+        self.unlock.clear();
         self.theirs = Some(Theirs {
             id: id.into(),
             base: text.clone(),
             text,
             changed: None,
+            password: None,
         });
     }
 
@@ -585,6 +669,7 @@ impl PadCraft {
     /// Leaves the open note, dropping one that was created and left empty.
     fn close(&mut self) {
         self.save_theirs();
+        self.forget_unlocked();
         self.theirs = None;
         let Some(mut open) = self.open.take() else { return };
         if open.fresh && !open.base.is_locked() && open.text.trim().is_empty() {
@@ -680,6 +765,9 @@ impl PadCraft {
             }
         };
         let id = open.base.id.clone();
+        if let Some(library) = &self.library {
+            library.set_unlocked(&id, None);
+        }
         self.change_open(move |n| {
             n.meta.lock = Some(info.clone());
             n.body.clone_from(&body);
@@ -688,17 +776,19 @@ impl PadCraft {
             open.text.clear();
             open.password = None;
         }
-        self.shares.retain(|s| s.note != id);
-        // Earlier plain versions and links must not outlive the lock.
+        self.shares.retain(|s| s.note != id || s.app.is_some());
+        let password = password.to_string();
+        // Earlier plain versions and web links must not outlive the lock. PadCraft links stay,
+        // with a copy only their guest can read.
         self.job("Locking did not finish", move |l| {
             if !l.read(&id)?.is_locked() {
                 return Ok(());
             }
             let _ = std::fs::remove_dir_all(l.root().join("history").join(&id));
-            for share in l.shares().into_iter().filter(|s| s.note == id) {
+            for share in l.shares().into_iter().filter(|s| s.note == id && s.app.is_none()) {
                 l.revoke_share(&share.token)?;
             }
-            Ok(())
+            l.publish_locked(&id, &password)
         });
         self.status = "Locked".into();
     }
@@ -712,6 +802,9 @@ impl PadCraft {
         }
         if open.password.take().is_none() {
             return;
+        }
+        if let Some(library) = &self.library {
+            library.set_unlocked(&open.base.id, None);
         }
         let text = open.text.clone();
         self.change_open(move |n| {
@@ -998,19 +1091,23 @@ impl PadCraft {
         if self.view == View::All {
             let words: Vec<String> = self.search.split_whitespace().map(str::to_lowercase).collect();
             for n in &self.received {
-                let hay = n.text().to_lowercase();
+                let hay = if n.lock.is_some() { n.title() } else { n.text().to_string() }.to_lowercase();
                 if !words.iter().all(|w| hay.contains(w)) {
                     continue;
                 }
                 let from = if n.from.is_empty() { "someone" } else { &n.from };
                 let access = if n.write { "can edit" } else { "read only" };
-                let away = if self.online.get(&n.id) == Some(&false) { " · offline" } else { "" };
+                let away = match self.online.get(&n.id) {
+                    Some(guest::Status::Offline) => " · offline",
+                    Some(guest::Status::OwnerLocked) => " · owner locked",
+                    _ => "",
+                };
                 entries.push(Entry {
                     id: n.id.clone(),
                     theirs: true,
                     pinned: false,
-                    title: markdown::title(n.text()),
-                    preview: markdown::preview(n.text()),
+                    title: n.title(),
+                    preview: if n.lock.is_some() { "Locked".into() } else { markdown::preview(n.text()) },
                     created: n.added,
                     modified: n.modified,
                     mark: Some(format!("« From {from} · {access}{away}")),
@@ -1082,29 +1179,61 @@ impl PadCraft {
         let Some(note) = self.received.iter().find(|n| n.id == theirs.id) else {
             return;
         };
+        let from = if note.from.is_empty() { "someone" } else { &note.from }.to_string();
+        if note.lock.is_some() && theirs.password.is_none() {
+            let (title, id) = (note.title(), theirs.id.clone());
+            let (mut unlock, mut remove) = (false, false);
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.heading(title);
+                ui.label(format!("Shared by {from}. You have locked your copy."));
+                let field = ui.add(egui::TextEdit::singleline(&mut self.unlock).password(true).hint_text("Password"));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                unlock = ui.button("Unlock").clicked() || enter;
+                remove = ui.button("Remove from my list").clicked();
+            });
+            if unlock {
+                self.unlock_theirs();
+            }
+            if remove {
+                self.remove_theirs(&id);
+            }
+            return;
+        }
         let online = self.online.get(&theirs.id).copied();
-        // Offline typing is kept on disk and sent when the owner answers again.
-        let editable = note.write;
-        let from = if note.from.is_empty() { "someone" } else { &note.from };
+        // Typing while the owner is away or has it locked is kept and sent later.
+        let editable = note.write && !note.waiting;
+        use guest::Status::{Offline, Online, OwnerLocked};
         let state = match (online, note.write) {
+            _ if note.waiting => "waiting for the owner to unlock it",
             (None, true) => "connecting…, you can edit",
             (None, false) => "connecting…",
-            (Some(false), true) => "offline: your changes will be sent when it is back",
-            (Some(false), false) => "offline: showing the last copy",
-            (Some(true), true) => "you can edit",
-            (Some(true), false) => "read only",
+            (Some(Offline), true) => "offline: your changes will be sent when it is back",
+            (Some(Offline), false) => "offline: showing the last copy",
+            (Some(OwnerLocked), true) => "the owner has it locked: your changes wait until they unlock it",
+            (Some(OwnerLocked), false) => "the owner has it locked: showing their last saved text",
+            (Some(Online), true) => "you can edit",
+            (Some(Online), false) => "read only",
         };
         let waiting = note.pending.is_some() || theirs.changed.is_some();
+        let (locked, can_lock) = (note.lock.is_some(), note.lock.is_none() && !note.waiting);
         let attached = theirs.text.contains("](attachments/");
         let id = theirs.id.clone();
-        let mut remove = false;
+        let (mut remove, mut lock, mut lock_now, mut unlock_for_good) = (false, false, false, false);
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("« Shared by {from} · {state}"));
             if waiting {
-                ui.small(if online == Some(false) { "Changes waiting to be sent" } else { "Sending…" });
+                ui.small(if online == Some(Online) { "Sending…" } else { "Changes waiting to be sent" });
             }
             if attached {
                 ui.small("Attachments are not shared with PadCraft links");
+            }
+            if can_lock {
+                lock = ui.button("Lock…").clicked();
+            }
+            if locked {
+                lock_now = ui.button("Lock now").clicked();
+                unlock_for_good = ui.button("Remove lock").clicked();
             }
             remove = ui.button("Remove from my list").clicked();
         });
@@ -1113,6 +1242,32 @@ impl PadCraft {
             self.remove_theirs(&id);
             return;
         }
+        if lock {
+            self.dialog = Some(Dialog::LockShared {
+                id: id.clone(),
+                password: String::new(),
+                again: String::new(),
+            });
+        }
+        if lock_now {
+            // Closing and opening again forgets the password.
+            self.close();
+            self.select_theirs(&id);
+            return;
+        }
+        if unlock_for_good {
+            self.save_theirs();
+            let note = id.clone();
+            self.job("The lock was not removed", move |l| l.unlock_received_for_good(&note));
+            if let Some(n) = self.received.iter_mut().find(|n| n.id == id) {
+                n.lock = None;
+            }
+            if let Some(t) = &mut self.theirs {
+                t.password = None;
+            }
+            return;
+        }
+        let Some(theirs) = &mut self.theirs else { return };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let dark = ui.visuals().dark_mode;
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
@@ -1186,6 +1341,7 @@ impl PadCraft {
                 ui.label("This note is locked.");
                 let field = ui.add(egui::TextEdit::singleline(&mut self.unlock).password(true).hint_text("Password"));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let mut unlocked = false;
                 if ui.button("Unlock").clicked() || enter {
                     if let Some(open) = &mut self.open
                         && let Some(info) = &open.base.meta.lock
@@ -1195,11 +1351,15 @@ impl PadCraft {
                                 open.text = text;
                                 open.password = Some(self.unlock.clone());
                                 self.status.clear();
+                                unlocked = true;
                             }
                             Err(e) => self.status = e.to_string(),
                         }
                     }
                     self.unlock.clear();
+                    if unlocked {
+                        self.offer_unlocked();
+                    }
                 }
                 if ui.button("Delete").clicked() {
                     self.change_open(|n| n.meta.trashed = Some(padcraft_core::now_ms()));
@@ -1277,6 +1437,9 @@ impl PadCraft {
                         self.autosave(true);
                         self.status = "Still saving. Press Lock now again in a moment.".into();
                     } else if let Some(open) = &mut self.open {
+                        if let Some(library) = &self.library {
+                            library.set_unlocked(&open.base.id, None);
+                        }
                         open.password = None;
                         open.text.clear();
                     }
@@ -1284,24 +1447,22 @@ impl PadCraft {
                 if ui.button("Remove lock").clicked() {
                     self.remove_lock();
                 }
-            } else {
-                if ui.button("Lock…").clicked() {
-                    self.dialog = Some(Dialog::Lock {
-                        password: String::new(),
-                        again: String::new(),
-                    });
-                }
-                if ui.button("Share…").clicked() {
-                    self.autosave(true);
-                    self.status.clear();
-                    self.dialog = Some(Dialog::Share {
-                        note: id.clone(),
-                        write: false,
-                        web: false,
-                        label: String::new(),
-                        days: 0,
-                    });
-                }
+            } else if ui.button("Lock…").clicked() {
+                self.dialog = Some(Dialog::Lock {
+                    password: String::new(),
+                    again: String::new(),
+                });
+            }
+            if ui.button("Share…").clicked() {
+                self.autosave(true);
+                self.status.clear();
+                self.dialog = Some(Dialog::Share {
+                    note: id.clone(),
+                    write: false,
+                    web: false,
+                    label: String::new(),
+                    days: 0,
+                });
             }
             if ui.button("Export…").clicked()
                 && let Some(open) = &self.open
@@ -1693,5 +1854,12 @@ impl eframe::App for PadCraft {
         if self.finish(Duration::from_secs(60)) {
             self.updates.restart_if_installed();
         }
+    }
+}
+
+/// Leaves guests of a locked note a current copy.
+fn publish(library: &Library, reply: &store::Reply, id: &str, password: &str) {
+    if let Err(e) = library.publish_locked(id, password) {
+        reply.send(Event::Message(format!("The shared copy was not updated: {e}")));
     }
 }

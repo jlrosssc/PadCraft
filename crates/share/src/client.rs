@@ -13,7 +13,10 @@ const MAX_REPLY: u64 = 8 * 1024 * 1024;
 pub struct Remote {
     pub from: String,
     pub write: bool,
-    pub body: String,
+    /// `None` only while the owner has it locked and has left nothing for you yet.
+    pub body: Option<String>,
+    /// The owner has it locked: `body` is their last saved text, and changes must wait.
+    pub locked: bool,
     /// "read", "saved", "merged" or "conflict".
     pub outcome: String,
 }
@@ -54,6 +57,13 @@ fn split(text: &str) -> Option<Link> {
 pub fn parse_link(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches('/');
     split(text).map(|_| text.to_string())
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| text.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+        .collect()
 }
 
 fn agent() -> ureq::Agent {
@@ -108,8 +118,20 @@ fn ask(url: &str, me: &[u8; 32], mut question: Value) -> Result<Remote, Failure>
         Some("ok") => Ok(Remote {
             from: value["from"].as_str().unwrap_or_default().chars().take(60).collect(),
             write: value["write"].as_bool().unwrap_or(false),
-            body: value["body"].as_str().ok_or_else(|| offline("incomplete answer"))?.to_string(),
+            body: Some(value["body"].as_str().ok_or_else(|| offline("incomplete answer"))?.to_string()),
+            locked: false,
             outcome: value["outcome"].as_str().unwrap_or_default().to_string(),
+        }),
+        Some("locked") => Ok(Remote {
+            from: value["from"].as_str().unwrap_or_default().chars().take(60).collect(),
+            write: value["write"].as_bool().unwrap_or(false),
+            body: value["sealed"]
+                .as_str()
+                .and_then(unhex)
+                .and_then(|sealed| seal::open_for(me, id.as_bytes(), &sealed))
+                .and_then(|text| String::from_utf8(text).ok()),
+            locked: true,
+            outcome: "locked".into(),
         }),
         Some("gone") => Err(Failure::Gone),
         Some("claimed") => Err(Failure::Claimed),

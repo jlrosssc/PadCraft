@@ -258,3 +258,67 @@ fn your_shared_notes_are_marked_in_the_list() {
     h.get_by_label_contains("» Shared with Bob · can edit");
     assert!(h.query_all_by_label_contains("» Shared").count() == 1);
 }
+
+#[test]
+fn locking_your_note_keeps_the_padcraft_link_and_updates_what_the_guest_sees() {
+    let lib = library();
+    let n = lib.create("Title\nbefore", None).unwrap();
+    let share = lib.create_app_share(&n.id, true, "", None).unwrap();
+    lib.create_share(&n.id, false, "", None).unwrap();
+    let server = padcraft_share::start(lib.clone(), "127.0.0.1:0").unwrap();
+    let url = share.link(&format!("http://{}", server.addr));
+    let me = [4u8; 32];
+    padcraft_share::client::fetch(&url, &me).unwrap();
+
+    let mut h = app(&lib);
+    h.get_by_label("Lock…").click();
+    h.run_steps(3);
+    // The two password fields of the dialog.
+    for i in 0..2 {
+        let fields: Vec<_> = h.query_all_by_role(egui::Role::PasswordInput).collect();
+        fields[i].focus();
+        drop(fields);
+        h.run_steps(2);
+        type_text(&mut h, "pw");
+    }
+    h.get_by_label("Lock").click();
+    h.run_steps(3);
+    settle(&mut h);
+    assert!(lib.read(&n.id).unwrap().is_locked());
+    // The web link is off, the PadCraft one stays.
+    assert_eq!(lib.shares().len(), 1);
+    let seen = padcraft_share::client::fetch(&url, &me).unwrap();
+    assert!(seen.locked);
+    assert_eq!(seen.body.as_deref(), Some("Title\nbefore"));
+}
+
+#[test]
+fn a_guest_can_lock_their_copy_and_open_it_again() {
+    let lib = library();
+    lib.add_received("http://127.0.0.1:1/p/x", "Joe", true, "Plans\nhidden words").unwrap();
+    let mut h = app(&lib);
+    h.get_by_label_contains("From Joe").click();
+    h.run_steps(3);
+    h.get_by_label("Lock…").click();
+    h.run_steps(3);
+    for i in 0..2 {
+        let fields: Vec<_> = h.query_all_by_role(egui::Role::PasswordInput).collect();
+        fields[i].focus();
+        drop(fields);
+        h.run_steps(2);
+        type_text(&mut h, "mine");
+    }
+    h.get_by_label("Lock").click();
+    h.run_steps(3);
+    wait(&mut h, "locked", || lib.received()[0].lock.is_some());
+    h.get_by_role(egui::Role::PasswordInput).focus();
+    h.run_steps(2);
+    type_text(&mut h, "mine");
+    h.get_by_label("Unlock").click();
+    h.run_steps(3);
+    settle(&mut h);
+    h.get_by_label("Remove lock").click();
+    h.run_steps(3);
+    wait(&mut h, "unlocked for good", || lib.received()[0].lock.is_none());
+    assert_eq!(lib.received()[0].body, "Plans\nhidden words");
+}

@@ -48,9 +48,21 @@ impl SaveOutcome {
     }
 }
 
+/// Passwords of the notes unlocked right now, kept in memory only and shared by every clone of a
+/// library, so that the share server can use them. Never printed.
+#[derive(Clone, Default)]
+pub(crate) struct Unlocked(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>);
+
+impl std::fmt::Debug for Unlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unlocked")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Library {
     root: PathBuf,
+    unlocked: Unlocked,
 }
 
 impl Library {
@@ -59,7 +71,65 @@ impl Library {
         for sub in ["notes", "folders", "attachments", "shares", "appshares", "history", "received"] {
             fs::create_dir_all(root.join(sub))?;
         }
-        Ok(Library { root })
+        Ok(Library {
+            root,
+            unlocked: Unlocked::default(),
+        })
+    }
+
+    /// Notes this app has unlocked: `Some` password while it is, `None` once locked again.
+    pub fn set_unlocked(&self, id: &str, password: Option<&str>) {
+        let mut map = self.unlocked.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match password {
+            Some(p) => map.insert(id.into(), p.into()),
+            None => map.remove(id),
+        };
+    }
+
+    pub fn password(&self, id: &str) -> Option<String> {
+        self.unlocked.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
+    }
+
+    /// A guest's change to a locked note you have unlocked. `Ok(None)` if the password no longer
+    /// opens it. The returned text is what the note now says.
+    pub fn save_locked(&self, id: &str, password: &str, base: &str, text: &str) -> Result<Option<(&'static str, String)>> {
+        let _guard = self.guard()?;
+        let disk = self.read(id)?;
+        let Some(info) = &disk.meta.lock else { return Ok(None) };
+        let Ok(current) = crate::lock::decrypt(password, info, &disk.body) else {
+            return Ok(None);
+        };
+        let (merged, outcome) = if current == base || current == text {
+            (Some(text.to_string()), "saved")
+        } else {
+            (merge(base, text, &current), "merged")
+        };
+        let sealed = |body: &str| -> Result<Note> {
+            let (info, cipher) = crate::lock::encrypt(password, &crate::markdown::title(body), body)?;
+            let mut note = disk.clone();
+            note.meta.lock = Some(info);
+            note.meta.modified = now_ms();
+            note.body = cipher;
+            Ok(note)
+        };
+        match merged {
+            Some(body) => {
+                if body != current {
+                    self.keep_history(&disk)?;
+                    self.write(&sealed(&body)?)?;
+                }
+                Ok(Some((outcome, body)))
+            }
+            None => {
+                let mut copy = sealed(text)?;
+                copy.id = random_hex(8)?;
+                if let Some(lock) = &mut copy.meta.lock {
+                    lock.title.push_str(" (conflicted copy)");
+                }
+                self.write(&copy)?;
+                Ok(Some(("conflict", current)))
+            }
+        }
     }
 
     pub fn root(&self) -> &Path {

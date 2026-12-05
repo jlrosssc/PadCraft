@@ -97,7 +97,7 @@ fn a_padcraft_link_is_sealed_tied_to_one_guest_and_ends_only_when_told() {
     let first = fetch(&url, &me).unwrap();
     assert!(first.write);
     assert_eq!(fetch(&url, &thief), Err(Failure::Claimed));
-    assert_eq!(push(&url, &thief, &first.body, "stolen"), Err(Failure::Claimed));
+    assert_eq!(push(&url, &thief, first.body.as_deref().unwrap(), "stolen"), Err(Failure::Claimed));
     // Someone without the right owner key learns nothing and claims nothing.
     let mut wrong = url.clone();
     let end = if wrong.ends_with('0') { "1" } else { "0" };
@@ -109,11 +109,12 @@ fn a_padcraft_link_is_sealed_tied_to_one_guest_and_ends_only_when_told() {
     let before = owner.clone();
     owner.body = "Title\nONE\ntwo\nthree".into();
     lib.save(&before, &owner).unwrap();
-    let merged = push(&url, &me, &first.body, "Title\none\ntwo\nTHREE").unwrap();
+    let merged = push(&url, &me, first.body.as_deref().unwrap(), "Title\none\ntwo\nTHREE").unwrap();
     assert_eq!(merged.outcome, "merged");
+    assert!(!merged.locked);
     assert_eq!(lib.read(&n.id).unwrap().body, "Title\nONE\ntwo\nTHREE");
     // The same line: the owner keeps theirs and gets the guest's as a copy.
-    let clash = push(&url, &me, &first.body, "Title\nuno\ntwo\nthree").unwrap();
+    let clash = push(&url, &me, first.body.as_deref().unwrap(), "Title\nuno\ntwo\nthree").unwrap();
     assert_eq!(clash.outcome, "conflict");
     assert_eq!(lib.notes().unwrap().0.len(), 2);
 
@@ -164,8 +165,83 @@ fn nothing_readable_crosses_the_network() {
         back
     });
     let got = padcraft_share::client::fetch(&url, &[3u8; 32]).unwrap();
-    assert_eq!(got.body, "very secret words");
+    assert_eq!(got.body.as_deref(), Some("very secret words"));
     let wire = String::from_utf8_lossy(&wire.join().unwrap()).into_owned();
     assert!(wire.contains("POST /p/"));
     assert!(!wire.contains("secret words") && !wire.contains(&share.token), "{wire}");
+}
+
+fn lock_note(lib: &Library, id: &str, password: &str, text: &str) {
+    let (info, body) = padcraft_core::lock::encrypt(password, "Title", text).unwrap();
+    lib.update(id, |n| {
+        n.meta.lock = Some(info);
+        n.body = body;
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_locked_note_serves_its_last_text_to_its_guest_and_takes_changes_only_while_unlocked() {
+    use padcraft_share::client::{fetch, push};
+    let lib = library();
+    let n = lib.create("Title\nfirst", None).unwrap();
+    let share = lib.create_app_share(&n.id, true, "", None).unwrap();
+    let server = start(lib.clone(), "127.0.0.1:0").unwrap();
+    let url = share.link(&format!("http://{}", server.addr));
+    let me = [5u8; 32];
+
+    // Locked before anyone added it: nothing to hand out yet.
+    lock_note(&lib, &n.id, "pw", "Title\nfirst");
+    let none = fetch(&url, &me).unwrap();
+    assert!(none.locked && none.body.is_none());
+
+    // Once there is a guest, a save while unlocked leaves them a copy; the files hold no text.
+    lock_note(&lib, &n.id, "pw", "Title\nsecond version");
+    lib.publish_locked(&n.id, "pw").unwrap();
+    let seen = fetch(&url, &me).unwrap();
+    assert!(seen.locked);
+    assert_eq!(seen.body.as_deref(), Some("Title\nsecond version"));
+    let record = std::fs::read_to_string(lib.root().join("appshares").join(format!("{}.json", share.token))).unwrap();
+    assert!(!record.contains("second version"));
+
+    // A change waits while locked.
+    let before = lib.read(&n.id).unwrap().body;
+    let held = push(&url, &me, "Title\nsecond version", "Title\nfrom guest").unwrap();
+    assert!(held.locked);
+    assert_eq!(lib.read(&n.id).unwrap().body, before);
+
+    // Unlocked in the app (the server shares its memory), it is taken and kept encrypted.
+    lib.set_unlocked(&n.id, Some("pw"));
+    let taken = push(&url, &me, "Title\nsecond version", "Title\nfrom guest").unwrap();
+    assert!(!taken.locked);
+    let disk = lib.read(&n.id).unwrap();
+    assert!(disk.is_locked() && !disk.body.contains("guest"));
+    assert_eq!(
+        padcraft_core::lock::decrypt("pw", disk.meta.lock.as_ref().unwrap(), &disk.body).unwrap(),
+        "Title\nfrom guest"
+    );
+    lib.set_unlocked(&n.id, None);
+    assert_eq!(fetch(&url, &me).unwrap().body.as_deref(), Some("Title\nfrom guest"));
+}
+
+#[test]
+fn a_guests_own_lock_keeps_their_copy_unreadable_on_disk() {
+    let lib = library();
+    let n = lib.add_received("http://x/p/y", "Joe", true, "Title\nhidden words").unwrap();
+    lib.lock_received(&n.id, "mine").unwrap();
+    let file = || std::fs::read_to_string(lib.root().join("received").join(format!("{}.json", n.id))).unwrap();
+    assert!(!file().contains("hidden words"));
+    assert!(lib.received()[0].concealed && lib.received()[0].body.is_empty());
+    // Nothing is lost by a change that arrives while it is locked.
+    lib.update_received(&n.id, |r| r.write = false).unwrap();
+
+    lib.set_received_unlocked(&n.id, Some("mine"));
+    assert_eq!(lib.received()[0].body, "Title\nhidden words");
+    lib.update_received(&n.id, |r| r.body = "Title\nnew words".into()).unwrap();
+    assert!(!file().contains("new words"));
+    lib.set_received_unlocked(&n.id, None);
+    assert!(lib.unlock_received_for_good(&n.id).is_err());
+    lib.set_received_unlocked(&n.id, Some("mine"));
+    lib.unlock_received_for_good(&n.id).unwrap();
+    assert!(file().contains("new words"));
 }

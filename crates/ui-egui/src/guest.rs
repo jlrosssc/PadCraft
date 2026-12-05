@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use egui::Context;
 use padcraft_core::Library;
-use padcraft_core::markdown;
 use padcraft_core::received::Received;
 use padcraft_share::client::{self, Failure, Remote};
 
@@ -18,9 +17,17 @@ pub enum Ask {
     Now,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Status {
+    Offline,
+    Online,
+    /// Reachable, but the owner has the note locked.
+    OwnerLocked,
+}
+
 pub enum News {
     Added(String),
-    Online(String, bool),
+    Online(String, Status),
     /// Something on disk changed.
     Changed,
     Message(String),
@@ -74,7 +81,14 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
         Err(e) => return say(News::Message(format!("Shared note not added: {e}"))),
     };
     let said = match client::fetch(url, &me) {
-        Ok(r) => match library.add_received(url, &r.from, r.write, &r.body) {
+        Ok(r) => match library
+            .add_received(url, &r.from, r.write, r.body.as_deref().unwrap_or_default())
+            .and_then(|note| {
+                if r.body.is_none() {
+                    library.update_received(&note.id, |n| n.waiting = true)?;
+                }
+                Ok(note)
+            }) {
             Ok(note) => {
                 say(News::Changed);
                 say(News::Added(note.id));
@@ -91,10 +105,11 @@ fn add(library: &Library, url: &str, say: &impl Fn(News)) {
     say(News::Message(format!("Shared note not added: {said}")));
 }
 
-/// Brings one note up to date. False if the other computer did not answer.
-fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
-    let title = markdown::title(note.text());
-    let Ok(me) = library.identity() else { return false };
+/// Brings one note up to date.
+fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> Status {
+    let title = note.title();
+    let Ok(me) = library.identity() else { return Status::Offline };
+    // A copy you have locked is only checked for the share ending: nothing is read or sent.
     let result = match &note.pending {
         Some(p) => client::push(&note.url, &me, &p.base, &p.body),
         None => client::fetch(&note.url, &me),
@@ -106,15 +121,18 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
                     "\u{201c}{title}\u{201d} was changed by someone else too. The owner has your version as a conflicted copy."
                 )));
             }
-            take(library, note, remote, say);
-            true
+            let status = if remote.locked { Status::OwnerLocked } else { Status::Online };
+            if !note.concealed {
+                take(library, note, remote, say);
+            }
+            status
         }
         Err(Failure::Gone | Failure::Claimed) => {
             if library.remove_received(&note.id).is_ok() {
                 say(News::Changed);
                 say(News::Message(format!("\u{201c}{title}\u{201d} is no longer shared with you")));
             }
-            true
+            Status::Online
         }
         Err(Failure::ReadOnly) => {
             let _ = library.update_received(&note.id, |n| {
@@ -125,9 +143,9 @@ fn sync(library: &Library, note: &Received, say: &impl Fn(News)) -> bool {
             say(News::Message(format!(
                 "\u{201c}{title}\u{201d} is now read only; your last change was not accepted"
             )));
-            true
+            Status::Online
         }
-        Err(Failure::Offline(_)) => false,
+        Err(Failure::Offline(_)) => Status::Offline,
     }
 }
 
@@ -135,7 +153,10 @@ fn take(library: &Library, asked: &Received, remote: Remote, say: &impl Fn(News)
     let mut changed = false;
     let _ = library.update_received(&asked.id, |n| {
         let before = n.clone();
-        if let Some(sent) = &asked.pending {
+        // While the owner has it locked, nothing of yours has been taken.
+        if let Some(sent) = &asked.pending
+            && !remote.locked
+        {
             match &mut n.pending {
                 Some(now) if now.body == sent.body => n.pending = None,
                 // Typing went on while this was on its way.
@@ -143,9 +164,12 @@ fn take(library: &Library, asked: &Received, remote: Remote, say: &impl Fn(News)
                 None => {}
             }
         }
-        if n.body != remote.body {
-            n.modified = padcraft_core::now_ms();
-            n.body = remote.body;
+        if let Some(body) = remote.body {
+            n.waiting = false;
+            if n.body != body {
+                n.modified = padcraft_core::now_ms();
+                n.body = body;
+            }
         }
         n.write = remote.write;
         n.from = remote.from;

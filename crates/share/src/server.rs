@@ -212,14 +212,36 @@ fn api(library: &Library, id: &str, request: &Request) -> Response {
     if share.revoked() || share.expired() {
         return answer(json!({"state": "gone"}));
     }
-    let note = match library.read(&share.note) {
-        Ok(note) if note.is_locked() || note.meta.trashed.is_some() => return answer(json!({"state": "gone"})),
+    let mut note = match library.read(&share.note) {
+        Ok(note) if note.meta.trashed.is_some() => return answer(json!({"state": "gone"})),
         Ok(note) => note,
         Err(padcraft_core::Error::NotFound) => return answer(json!({"state": "gone"})),
         Err(_) => return nothing(503),
     };
+    // A locked note is read and written only while it is unlocked in the app. Otherwise the guest
+    // gets the copy sealed for them, and their changes wait.
+    let mut password = None;
+    if let Some(info) = &note.meta.lock {
+        let opened = library
+            .password(&note.id)
+            .and_then(|p| padcraft_core::lock::decrypt(&p, info, &note.body).ok().map(|t| (p, t)));
+        let Some((p, text)) = opened else {
+            // Read again: the claim above may have been the first.
+            let snapshot = library.share(&share.token).and_then(|s| s.app).and_then(|a| a.snapshot);
+            return answer(json!({"state": "locked", "from": share.from, "write": share.write, "sealed": snapshot}));
+        };
+        password = Some(p);
+        note.body = text;
+    }
     let found = |body: &str, outcome: &str| answer(json!({"state": "ok", "from": share.from, "write": share.write, "body": body, "outcome": outcome}));
+    // A snapshot is due whenever a locked note is read with its password.
+    let publish = || {
+        if let Some(p) = &password {
+            let _ = library.publish_locked(&share.note, p);
+        }
+    };
     let Some(text) = asked["body"].as_str() else {
+        publish();
         return found(&note.body, "read");
     };
     let Some(base) = asked["base"].as_str() else { return nothing(400) };
@@ -230,6 +252,14 @@ fn api(library: &Library, id: &str, request: &Request) -> Response {
         return nothing(413);
     }
     let clean = |s: &str| s.replace("\r\n", "\n");
+    if let Some(p) = &password {
+        let saved = library.save_locked(&note.id, p, &clean(base), &clean(text));
+        publish();
+        return match saved {
+            Ok(Some((outcome, body))) => found(&body, outcome),
+            _ => nothing(503),
+        };
+    }
     match store(library, &note, clean(base), clean(text)) {
         Ok(SaveOutcome::Saved(n)) => found(&n.body, "saved"),
         Ok(SaveOutcome::Merged(n)) => found(&n.body, "merged"),

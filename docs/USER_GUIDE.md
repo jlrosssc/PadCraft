@@ -84,7 +84,15 @@ Press **Lock…** and enter a password twice. **A forgotten password cannot be r
 
 - The text is encrypted; the title stays readable.
 - **Lock now** closes an unlocked note again. **Remove lock** turns locking off.
-- A locked note cannot be shared, and locking turns off its existing links.
+- Locking turns off *Web browser* links. *PadCraft* links stay, and you can make one while the note is unlocked.
+- An unlocked note locks again when you switch to another note, press **Lock now**, or quit.
+
+### Sharing a locked note
+
+- Each time it is saved while unlocked, your guest gets a copy that only they can open. They see your last saved text, without your password, while the note is locked.
+- Their changes wait on their computer and arrive while you have that note open and unlocked. `padcraft-cli serve` can hand out the last copy but never takes changes.
+- If you lock it before they have added the link, they see nothing until you unlock it with PadCraft open.
+- Your lock does not make them lock theirs.
 - Notes with attachments cannot be locked.
 
 ## Using several computers
@@ -173,10 +181,10 @@ The other person presses **Add shared…** and pastes a PadCraft link. The note 
 
 - Your name comes from **Settings…**; empty means your computer account name.
 - While your computer cannot be reached, they see the last copy, marked *offline*. With write access they can keep editing; the changes are sent when you are back. If you both changed the same lines, yours stays and theirs is saved on your side as a conflicted copy.
-- Turning the link off, or deleting or locking the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
+- Turning the link off, or deleting the note, removes it from their PadCraft the next time it reaches you, **including changes not yet sent**.
 - Attachments are not shared over a PadCraft link; a web link shows them.
-- Their copy is kept unencrypted in the `received` folder of their notes folder.
-- Both of you need version 0.1.6 or later.
+- Their copy is kept in the `received` folder of their notes folder, unencrypted unless they press **Lock…** on it and choose their own password. While their copy is locked, nothing is received or sent; turning your link off still removes it.
+- Both of you need version 0.1.7 or later.
 
 ### Stop sharing
 
